@@ -1,14 +1,8 @@
 use crate::profile::{Endpoint, Profile, Server};
 use anyhow::{Context, Result, bail};
 use rcgen::generate_simple_self_signed;
-use reqwest::Client;
 use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
-use std::fs;
-use std::io::{Cursor, Read};
-use std::path::{Path, PathBuf};
-use zip::ZipArchive;
 
 #[derive(Debug, Clone)]
 pub struct XrayConfigBundle {
@@ -18,22 +12,20 @@ pub struct XrayConfigBundle {
 }
 
 #[derive(Debug, Clone)]
+pub struct ReleaseAsset {
+    pub tag: String,
+    pub asset_name: String,
+    pub download_url: String,
+    pub digest_url: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct SelectedRelease {
     pub tag: String,
     pub asset_name: String,
     pub download_url: String,
     pub digest_url: String,
     pub sha256: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct CachedXrayAsset {
-    pub release: SelectedRelease,
-    pub zip_path: PathBuf,
-    pub extract_dir: PathBuf,
-    pub xray_bin: PathBuf,
-    pub geoip: Option<PathBuf>,
-    pub geosite: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,6 +60,14 @@ pub fn generate_bundle(
 
 pub fn generate_config_json(endpoint: &Endpoint) -> Result<String> {
     let vless = &endpoint.vless;
+    let mut client = json!({
+        "id": vless.uuid,
+        "level": 0,
+        "email": endpoint.name
+    });
+    if !vless.flow.is_empty() {
+        client["flow"] = json!(&vless.flow);
+    }
     let value = json!({
         "log": { "loglevel": "warning" },
         "inbounds": [{
@@ -76,12 +76,7 @@ pub fn generate_config_json(endpoint: &Endpoint) -> Result<String> {
             "port": vless.port,
             "protocol": "vless",
             "settings": {
-                "clients": [{
-                    "id": vless.uuid,
-                    "flow": "xtls-rprx-vision",
-                    "level": 0,
-                    "email": endpoint.name
-                }],
+                "clients": [client],
                 "decryption": "none"
             },
             "streamSettings": {
@@ -104,26 +99,19 @@ pub fn generate_config_json(endpoint: &Endpoint) -> Result<String> {
     Ok(serde_json::to_string_pretty(&value)?)
 }
 
-pub async fn resolve_release(tag: Option<&str>, arch: &str) -> Result<SelectedRelease> {
-    let client = Client::builder().user_agent("catbox").build()?;
-    let release: GithubRelease = if let Some(tag) = tag {
-        client
-            .get(format!(
-                "https://api.github.com/repos/XTLS/Xray-core/releases/tags/{tag}"
-            ))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?
+pub fn release_metadata_url(tag: Option<&str>) -> String {
+    match tag {
+        Some(tag) => format!("https://api.github.com/repos/XTLS/Xray-core/releases/tags/{tag}"),
+        None => "https://api.github.com/repos/XTLS/Xray-core/releases?per_page=1".to_string(),
+    }
+}
+
+pub fn select_release_asset(metadata: &str, tag: Option<&str>, arch: &str) -> Result<ReleaseAsset> {
+    let release = if tag.is_some() {
+        serde_json::from_str::<GithubRelease>(metadata).context("parse Xray release metadata")?
     } else {
-        let mut releases: Vec<GithubRelease> = client
-            .get("https://api.github.com/repos/XTLS/Xray-core/releases?per_page=1")
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let mut releases =
+            serde_json::from_str::<Vec<GithubRelease>>(metadata).context("parse Xray releases")?;
         releases
             .pop()
             .ok_or_else(|| anyhow::anyhow!("no Xray releases returned"))?
@@ -146,58 +134,25 @@ pub async fn resolve_release(tag: Option<&str>, arch: &str) -> Result<SelectedRe
                 release.tag_name, dgst_name
             )
         })?;
-    let dgst_text = client
-        .get(&dgst.browser_download_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
-    let sha256 = parse_sha2_256(&dgst_text)?;
 
-    Ok(SelectedRelease {
+    Ok(ReleaseAsset {
         tag: release.tag_name,
         asset_name,
         download_url: asset.browser_download_url.clone(),
         digest_url: dgst.browser_download_url.clone(),
-        sha256,
     })
 }
 
-pub async fn download_verified(
-    release: SelectedRelease,
-    cache_dir: &Path,
-) -> Result<CachedXrayAsset> {
-    let client = Client::builder().user_agent("catbox").build()?;
-    let bytes = client
-        .get(&release.download_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
-    verify_sha256(&bytes, &release.sha256)?;
-
-    let dir = cache_dir.join("xray").join(&release.tag);
-    fs::create_dir_all(&dir)?;
-    let zip_path = dir.join(&release.asset_name);
-    fs::write(&zip_path, &bytes)?;
-
-    let extract_dir = dir.join("extracted");
-    fs::create_dir_all(&extract_dir)?;
-    extract_zip(&bytes, &extract_dir)?;
-    let xray_bin = extract_dir.join("xray");
-    if !xray_bin.exists() {
-        bail!("Xray asset did not contain xray binary");
+impl ReleaseAsset {
+    pub fn with_sha256(self, sha256: String) -> SelectedRelease {
+        SelectedRelease {
+            tag: self.tag,
+            asset_name: self.asset_name,
+            download_url: self.download_url,
+            digest_url: self.digest_url,
+            sha256,
+        }
     }
-    Ok(CachedXrayAsset {
-        release,
-        zip_path,
-        extract_dir: extract_dir.clone(),
-        xray_bin,
-        geoip: optional_path(&extract_dir, "geoip.dat"),
-        geosite: optional_path(&extract_dir, "geosite.dat"),
-    })
 }
 
 pub fn asset_name_for_arch(arch: &str) -> Result<String> {
@@ -224,50 +179,6 @@ pub fn parse_sha2_256(dgst: &str) -> Result<String> {
     bail!("digest sidecar missing SHA2-256 line")
 }
 
-pub fn verify_sha256(bytes: &[u8], expected: &str) -> Result<()> {
-    let actual = format!("{:x}", Sha256::digest(bytes));
-    if actual != expected.to_ascii_lowercase() {
-        bail!(
-            "Xray asset digest mismatch: expected {}, got {}",
-            expected,
-            actual
-        );
-    }
-    Ok(())
-}
-
-fn extract_zip(bytes: &[u8], target: &Path) -> Result<()> {
-    let cursor = Cursor::new(bytes);
-    let mut archive = ZipArchive::new(cursor)?;
-    for i in 0..archive.len() {
-        let mut file = archive.by_index(i)?;
-        if file.is_dir() {
-            continue;
-        }
-        let Some(name) = file.enclosed_name().map(|p| p.to_path_buf()) else {
-            continue;
-        };
-        let out = target.join(name);
-        if let Some(parent) = out.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut data = Vec::new();
-        file.read_to_end(&mut data)?;
-        fs::write(&out, data)?;
-        #[cfg(unix)]
-        if out.file_name().and_then(|name| name.to_str()) == Some("xray") {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&out, fs::Permissions::from_mode(0o755))?;
-        }
-    }
-    Ok(())
-}
-
-fn optional_path(dir: &Path, name: &str) -> Option<PathBuf> {
-    let path = dir.join(name);
-    path.exists().then_some(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,7 +194,37 @@ mod tests {
     }
 
     #[test]
-    fn generated_xray_config_uses_tls_not_reality() {
+    fn select_latest_release_asset() {
+        let metadata = r#"[{
+            "tag_name": "v1.2.3",
+            "assets": [
+                {
+                    "name": "Xray-linux-64.zip",
+                    "browser_download_url": "https://example.com/Xray-linux-64.zip"
+                },
+                {
+                    "name": "Xray-linux-64.zip.dgst",
+                    "browser_download_url": "https://example.com/Xray-linux-64.zip.dgst"
+                }
+            ]
+        }]"#;
+
+        let release = select_release_asset(metadata, None, "x86_64").unwrap();
+
+        assert_eq!(release.tag, "v1.2.3");
+        assert_eq!(release.asset_name, "Xray-linux-64.zip");
+        assert_eq!(
+            release.download_url,
+            "https://example.com/Xray-linux-64.zip"
+        );
+        assert_eq!(
+            release.digest_url,
+            "https://example.com/Xray-linux-64.zip.dgst"
+        );
+    }
+
+    #[test]
+    fn generated_xray_config_uses_tls_without_vision_by_default() {
         let profile = Profile::new(
             "blue-node".to_string(),
             "203.0.113.10".to_string(),
@@ -297,7 +238,7 @@ mod tests {
         let endpoint = &profile.servers[0].endpoints[0];
         let json = generate_config_json(endpoint).unwrap();
         assert!(json.contains("\"security\": \"tls\""));
-        assert!(json.contains("\"flow\": \"xtls-rprx-vision\""));
+        assert!(!json.contains("\"flow\""));
         assert!(!json.contains("realitySettings"));
     }
 }

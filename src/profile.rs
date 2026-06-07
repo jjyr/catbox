@@ -151,6 +151,10 @@ impl Store {
         self.root.join("logs")
     }
 
+    pub fn exports_dir(&self) -> PathBuf {
+        self.root.join("exports")
+    }
+
     pub fn ensure_layout(&self) -> Result<()> {
         create_dir_private(&self.root)?;
         for path in [
@@ -159,7 +163,7 @@ impl Store {
             self.runtime_dir(),
             self.cache_dir(),
             self.logs_dir(),
-            self.root.join("exports"),
+            self.exports_dir(),
         ] {
             create_dir_private(path)?;
         }
@@ -319,7 +323,7 @@ impl Profile {
                 },
                 status: ServerStatus {
                     ssh: "unknown".to_string(),
-                    install: "unknown".to_string(),
+                    install: "not-initialized".to_string(),
                     service: "unknown".to_string(),
                     last_checked_at: String::new(),
                     ping_ms: None,
@@ -338,7 +342,7 @@ impl Profile {
                         servername: host,
                         skip_cert_verify: true,
                         udp: true,
-                        flow: "xtls-rprx-vision".to_string(),
+                        flow: String::new(),
                         client_fingerprint: None,
                         tls_config: TlsEndpointConfig {
                             mode: "self-signed".to_string(),
@@ -371,10 +375,11 @@ impl Profile {
                 if endpoint.protocol != "vless" {
                     bail!("unsupported endpoint protocol '{}'", endpoint.protocol);
                 }
-                if endpoint.vless.flow != "xtls-rprx-vision" {
+                if !endpoint.vless.flow.is_empty() && endpoint.vless.flow != "xtls-rprx-vision" {
                     bail!(
-                        "endpoint '{}' must use flow xtls-rprx-vision",
-                        endpoint.name
+                        "endpoint '{}' has unsupported VLESS flow '{}'",
+                        endpoint.name,
+                        endpoint.vless.flow
                     );
                 }
                 if !endpoint.vless.tls {
@@ -445,9 +450,6 @@ mod tests {
         )
         .unwrap();
         profile.validate().unwrap();
-        assert_eq!(
-            profile.servers[0].endpoints[0].vless.flow,
-            "xtls-rprx-vision"
-        );
+        assert!(profile.servers[0].endpoints[0].vless.flow.is_empty());
     }
 }

@@ -1,8 +1,8 @@
 # catbox
 
-catbox is planned as a Rust terminal UI with a small CLI surface for guided proxy profile and remote setup management.
+catbox is a Rust CLI for guided proxy profile and remote setup management.
 
-The default experience is interactive:
+Running without a command prints help:
 
 ```sh
 catbox
@@ -12,30 +12,32 @@ The external command surface stays intentionally small:
 
 ```sh
 catbox setup <ip>
-catbox connect <name-or-ip>
-catbox disconnect <name-or-ip>
-catbox diagnose [name-or-ip]
+catbox list
+catbox start [name-or-ip]
+catbox check [name-or-ip]
+catbox export [name-or-ip]
+catbox uninstall [name-or-ip]
 ```
 
 The project depends on `meow-rs` at `/Users/jjy/Workspace/meow-rs` for local proxy runtime behavior.
 Remote server provisioning uses [XTLS/Xray-core](https://github.com/XTLS/Xray-core).
 
-catbox embeds `meow-rs` crates directly. It does not require a separate local `meow` binary. The TUI can own the embedded runtime while open, and CLI `connect` uses a catbox daemon process so the embedded runtime can survive after the command returns.
+catbox embeds `meow-rs` crates directly. It does not require a separate local `meow` binary. `catbox start` runs the embedded runtime in the foreground and shows both the local proxy address and the meow Web UI URL.
 
 ## Current Planning Status
 
 This repository contains the Rust MVP implementation plus planning and specification documents.
 
-Key finding: `meow-rs` supports VLESS outbound/client configurations with `flow: xtls-rprx-vision`, but explicitly does not ship a VLESS inbound/server. For the MVP, catbox should provision Xray-core VLESS over TLS on remote servers and generate matching local `meow-rs` VLESS Vision client profiles.
+Key finding: `meow-rs` supports VLESS outbound/client configurations, but explicitly does not ship a VLESS inbound/server. Its current `flow: xtls-rprx-vision` path is not wire-compatible with Xray-core 26.6.1 in live testing, so the MVP defaults to plain VLESS over TLS.
 
-The long-term model should support multiple protocols and multiple servers. The MVP scope is intentionally narrower: Xray-core server plus VLESS over TLS with XTLS Vision.
+The long-term model should support multiple protocols and multiple servers. The MVP scope is intentionally narrower: Xray-core server plus VLESS over TLS.
 
 See:
 
 - `docs/requirements.md`
 - `docs/design-assessment.md`
 - `docs/specs/profile-model.md`
-- `docs/specs/diagnose.md`
+- `docs/specs/check.md`
 - `docs/specs/interactive-ui.md`
 - `docs/specs/local-runtime.md`
 - `docs/specs/meow-rs-embedded-runtime.md`

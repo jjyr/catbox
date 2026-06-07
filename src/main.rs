@@ -1,7 +1,7 @@
 use anyhow::Result;
 use catbox::cli::{Cli, Commands};
-use catbox::{daemon, diagnose, ops, ui};
-use clap::Parser;
+use catbox::ops;
+use clap::{CommandFactory, Parser};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -9,10 +9,15 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Some(Commands::Setup(args)) => ops::setup(args).await,
-        Some(Commands::Connect(args)) => ops::connect(args).await,
-        Some(Commands::Disconnect(args)) => ops::disconnect(args).await,
-        Some(Commands::Diagnose(args)) => diagnose::run(args).await,
-        Some(Commands::Daemon) => daemon::run_foreground().await,
-        None => ui::run().await,
+        Some(Commands::List) => ops::list().await,
+        Some(Commands::Start(args)) => ops::start(args).await,
+        Some(Commands::Check(args)) => ops::check(args).await,
+        Some(Commands::Export(args)) => ops::export(args).await,
+        Some(Commands::Uninstall(args)) => ops::uninstall(args).await,
+        None => {
+            Cli::command().print_help()?;
+            println!();
+            Ok(())
+        }
     }
 }

@@ -2,8 +2,8 @@
 
 > Primary execution skill: `execute-plan`
 
-**Goal:** Implement a Rust MVP where `catbox` opens an interactive UI, manages Xray-core VLESS TLS servers with XTLS Vision, runs a catbox-owned local `meow-rs` runtime, and verifies routes with `diagnose`.
-**Non-Goals:** This plan does not add protocols beyond VLESS TLS with XTLS Vision or remote runtimes beyond Xray-core.
+**Goal:** Implement a Rust MVP where `catbox` provides guided CLI commands, opens an interactive selector when a command target is omitted, manages Xray-core VLESS TLS servers, runs a catbox-owned local `meow-rs` runtime, and verifies routes with `check`.
+**Non-Goals:** This plan does not add protocols beyond VLESS TLS or remote runtimes beyond Xray-core. XTLS Vision and REALITY are deferred compatibility work.
 **Execution Context:** `/Users/jjy/Workspace/catbox`.
 **Key References:**
 - `docs/requirements.md`
@@ -13,13 +13,13 @@
 - `docs/specs/meow-rs-embedded-runtime.md`
 - `docs/specs/remote-lifecycle.md`
 - `docs/specs/interactive-ui.md`
-- `docs/specs/diagnose.md`
+- `docs/specs/check.md`
 
 **Verification Gate:**
 - `cargo fmt --all -- --check`
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo test`
-- `catbox diagnose` in an opt-in live environment
+- `catbox check` in an opt-in live environment
 
 ---
 
@@ -35,14 +35,14 @@
 **Steps:**
 1. Add CLI parsing with `clap`.
 2. Add async runtime with `tokio`.
-3. Add TUI dependencies with `ratatui` and `crossterm`.
+3. Add selector UI dependencies with `ratatui` and `crossterm`.
 4. Add serialization with `serde`, `serde_json`, and `toml`.
 5. Add HTTP client with `reqwest`.
-6. Define top-level modules: `cli`, `ui`, `ops`, `profile`, `runtime`, `remote`, `diagnose`, `xray`, `meow`, `error`.
+6. Define top-level modules: `cli`, `ui`, `ops`, `profile`, `runtime`, `remote`, `check`, `xray`, `meow`, `error`.
 
 **Done When:**
 - `cargo test` runs an empty test suite.
-- `catbox --help` shows only `setup`, `connect`, `disconnect`, and `diagnose`.
+- `catbox --help` shows only `setup`, `list`, `start`, `check`, `export`, and `uninstall`.
 
 ## Task 2: Profile Store
 
@@ -91,14 +91,14 @@
 1. Implement command runner abstraction.
 2. Implement OpenSSH shell-out runner.
 3. Generate remote transaction plan.
-4. Generate Xray VLESS TLS JSON config with `flow: xtls-rprx-vision`.
+4. Generate Xray VLESS TLS JSON config without `flow` by default.
 5. Implement marker handling and rollback plan.
 6. Stream progress events to UI and CLI wrappers.
 
 **Done When:**
 - Mocked integration tests cover setup, update, failure, and rollback.
 
-## Task 5: meow-rs VLESS Vision Compatibility
+## Task 5: meow-rs VLESS Compatibility
 
 **Objective:** Ensure generated client configs stay within current `meow-rs` VLESS support.
 
@@ -107,18 +107,18 @@
 - Test: generated config fixtures
 
 **Steps:**
-1. Generate VLESS configs with `tls: true` and `flow: xtls-rprx-vision`.
+1. Generate VLESS configs with `tls: true` and no `flow` by default.
 2. Do not emit `reality-opts`.
 3. Include `skip-cert-verify: true` for generated self-signed TLS certificates.
 4. Add tests that generated config passes embedded `meow_config::load_config` validation.
 
 **Done When:**
-- Embedded config validation passes for generated VLESS Vision YAML.
+- Embedded config validation passes for generated VLESS TLS YAML.
 - A live Xray VLESS TLS endpoint can be reached through local `meow-rs`.
 
 ## Task 6: Local meow Runtime
 
-**Objective:** Implement connect/disconnect for catbox-owned local `meow-rs`.
+**Objective:** Implement foreground start for catbox-owned local `meow-rs`.
 
 **Files:**
 - Create: `src/runtime/`
@@ -126,23 +126,22 @@
 
 **Steps:**
 1. Add path dependencies on the required `meow-rs` crates.
-2. Generate local VLESS TLS client config with `flow: xtls-rprx-vision`.
+2. Generate local VLESS TLS client config without `flow` by default.
 3. Validate config with embedded `meow_config::load_config`.
-4. Start the embedded runtime in TUI mode.
-5. Add catbox daemon mode for CLI `connect` persistence.
-6. Implement Unix socket IPC for connect, disconnect, status, and shutdown.
-7. Write active state without killing unrelated processes.
+4. Start the embedded runtime in foreground CLI mode.
+5. Print the local proxy address and meow Web UI URL.
+6. Write active state without killing unrelated processes.
 
 **Done When:**
 - Unit tests cover port selection and PID handling.
 - Integration tests can use a fake `meow` process.
 
-## Task 7: Diagnose
+## Task 7: Check
 
-**Objective:** Implement `catbox diagnose [selector]`.
+**Objective:** Implement `catbox check [selector]`.
 
 **Files:**
-- Create: `src/diagnose/`
+- Create: `src/diagnose.rs`
 
 **Steps:**
 1. Implement check result model.
@@ -156,27 +155,27 @@
 - Unit tests cover result aggregation and egress policy.
 - Integration tests can mock IP and Google endpoints.
 
-## Task 8: Interactive UI
+## Task 8: Interactive Selector
 
-**Objective:** Implement `catbox` as the primary interface.
+**Objective:** Implement the selector UI used by target-less commands.
 
 **Files:**
 - Create: `src/ui/`
 
 **Steps:**
-1. Implement main table and details panel.
-2. Implement operation log and progress events.
-3. Wire setup/connect/disconnect/diagnose actions.
-4. Wire edit/export/SSH/log actions.
-5. Add UI smoke tests for startup and rendering.
+1. Implement a compact profile table.
+2. Sort candidates by profile name.
+3. Show profile name, host IP, and cached ping latency.
+4. Support Up/Down selection, Enter to accept, and Esc/q to cancel.
+5. Wire start/check/export/uninstall to use the selector when no target is provided.
 
 **Done When:**
-- `catbox` starts the UI.
-- All MVP operations are reachable from the UI.
+- Target-less commands open the selector.
+- `catbox` without a subcommand prints help.
 
 ## Task 9: E2E Test Harness
 
-**Objective:** Make tests use `diagnose` as the main verification path.
+**Objective:** Make tests use `check` as the main verification path.
 
 **Files:**
 - Create: `tests/`
@@ -184,20 +183,20 @@
 **Steps:**
 1. Add unit and mocked integration suites to default `cargo test`.
 2. Add opt-in live SSH/Xray test controlled by environment variables.
-3. In live tests, run setup, connect, diagnose, and disconnect.
-4. Assert `diagnose` exit code and key output markers.
+3. In live tests, run setup, start, and check.
+4. Assert `check` exit code and key output markers.
 
 **Done When:**
 - Default tests do not require network or SSH.
-- Live tests produce actionable failure output from `diagnose`.
+- Live tests produce actionable failure output from `check`.
 
 ## Review Notes
 
 This plan is reviewable but should not be executed until these choices are accepted:
 
 - MVP local runtime embeds `meow-rs` directly.
-- CLI persistence is provided by a catbox daemon process, not by a `meow` child process.
+- CLI runtime persistence is explicit foreground process lifetime, not a `meow` child process.
 - MVP Xray architectures are Linux x86_64 and aarch64.
 - MVP Xray release source is GitHub Releases.
-- MVP uses VLESS over TLS with XTLS Vision, not plain TCP VLESS.
-- TUI mode owns the embedded runtime inside the interactive process.
+- MVP uses VLESS over TLS, not plain TCP VLESS.
+- `catbox start` owns the embedded runtime inside the foreground process.

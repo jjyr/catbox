@@ -84,7 +84,7 @@ pub struct EmbeddedMeowRuntime {
 }
 ```
 
-catbox can store this in app state while the TUI is running. For `catbox connect` as a CLI command, embedded mode means the command must keep running or hand off to a catbox daemon. A plain embedded runtime cannot survive process exit.
+For `catbox start` as a CLI command, embedded mode means the command keeps running while the local proxy is active. A plain embedded runtime cannot survive process exit.
 
 ## Startup Flow Learned From Android FFI
 
@@ -241,7 +241,7 @@ catbox can expose local runtime status directly from embedded state:
 - API reachability if API server is enabled,
 - generated config path.
 
-catbox can still keep the HTTP API for diagnose and UI compatibility. The API is useful even when runtime is embedded because it gives a stable internal control/query path.
+catbox can still keep the HTTP API for check and Web UI compatibility. The API is useful even when runtime is embedded because it gives a stable internal control/query path.
 
 ## What Not To Copy
 
@@ -267,75 +267,44 @@ Replace current child-process runtime in stages:
 3. Move current generated YAML validation from external `meow -t` to `meow_config::load_config`.
 4. Implement `EmbeddedMeowRuntime::start(config_path)`.
 5. Implement `EmbeddedMeowRuntime::shutdown()`.
-6. Store active runtime handle in TUI app state.
-7. Implement TUI-owned embedded runtime.
-8. Add CLI daemon mode so `catbox connect` can return while a background catbox process owns embedded meow.
-9. Remove child-process runtime and managed meow binary download logic.
+6. Store active runtime state under `~/.catbox/runtime/active.json`.
+7. Implement foreground `catbox start`.
+8. Remove child-process runtime and managed meow binary download logic.
 
-## CLI Persistence Decision
+## CLI Runtime Decision
 
-Embedding makes the TUI cleaner, but it creates a persistence question for `catbox connect`.
+Embedding creates a process lifetime question for `catbox start`.
 
-If `catbox connect` starts embedded meow and then exits, local proxy stops immediately. Therefore catbox uses two ownership modes:
+If `catbox start` starts embedded meow and then exits, the local proxy stops immediately. The MVP makes this behavior explicit:
 
-- TUI mode: `catbox` owns embedded meow while the interactive UI is open.
-- Daemon mode: `catbox connect <target>` starts or updates a background catbox daemon that owns embedded meow after the command returns.
+- `catbox start <target>` owns embedded meow in the foreground process.
+- The command prints the local proxy address and Web UI URL.
+- Ctrl-C stops embedded meow and clears active state.
 
 CLI behavior:
 
-- `catbox connect <target>` should ensure the daemon is running, send it a connect request, wait for readiness, and return.
-- `catbox disconnect <target>` should send a disconnect request to the daemon and return after the runtime stops.
-- `catbox diagnose <target>` should query the daemon for local runtime state when available.
-- If the daemon is not available and cannot be started, commands should fail with a clear error.
+- `catbox start <target>` should resolve the selector, generate config, validate config, start embedded meow, wait for readiness, and block until Ctrl-C.
+- `catbox check <target>` should read `active.json` and verify it matches the selected endpoint.
+- `catbox export <target>` should generate the same client config without starting the runtime.
 
-This avoids a regression where `catbox connect` appears to succeed but leaves no running local proxy.
+This avoids a misleading command that appears to succeed but leaves no running local proxy.
 
-## Daemon Mode Contract
-
-The daemon is a background `catbox` process, not a `meow` child process. It embeds `meow-rs` in the same process.
+## Foreground Runtime Contract
 
 State:
 
 ```text
 ~/.catbox/
   runtime/
-    catbox-daemon.pid
-    catbox-daemon.sock
     active.json
-    daemon.log
 ```
 
 Responsibilities:
 
 - Own one active embedded `meow-rs` runtime for MVP.
-- Accept local IPC commands from the CLI/TUI.
-- Start, switch, and stop embedded runtime.
-- Report status, API address, mixed listener address, counters, and current profile/server/endpoint.
-- Keep logs under `~/.catbox/runtime`.
+- Write active state after startup.
+- Report API address, mixed listener address, and current profile/server/endpoint.
+- Remove active state on shutdown.
 - Refuse to control unrelated processes.
 
-IPC can start as a Unix domain socket with newline-delimited JSON. Windows support can use TCP loopback or named pipe later.
-
-Minimum request shape:
-
-```json
-{"command":"connect","selector":"blue-node"}
-{"command":"disconnect","selector":"blue-node"}
-{"command":"status"}
-{"command":"shutdown"}
-```
-
-Minimum response shape:
-
-```json
-{"ok":true,"status":"connected","mixed_addr":"127.0.0.1:17890","api_addr":"127.0.0.1:19090"}
-```
-
-Daemon startup:
-
-1. CLI checks `catbox-daemon.sock`.
-2. If absent or stale, CLI starts a detached `catbox daemon` process.
-3. CLI waits for socket readiness.
-4. CLI sends command and waits for response.
-
-The external CLI remains small for users. `daemon` can be hidden from normal help or documented as an internal command if needed.
+The external CLI remains small for users. No hidden daemon command is required for the current MVP.

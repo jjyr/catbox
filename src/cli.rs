@@ -2,7 +2,7 @@ use clap::{Args, Parser, Subcommand};
 
 #[derive(Debug, Parser)]
 #[command(name = "catbox")]
-#[command(about = "Interactive proxy setup and connection manager")]
+#[command(about = "Guided proxy setup and connection manager")]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Commands>,
@@ -12,15 +12,16 @@ pub struct Cli {
 pub enum Commands {
     /// Provision a remote Xray server and save a local profile.
     Setup(SetupArgs),
-    /// Start the embedded meow-rs runtime for a saved profile.
-    Connect(SelectorArgs),
-    /// Stop the catbox-owned embedded runtime.
-    Disconnect(SelectorArgs),
-    /// Diagnose the active or selected route.
-    Diagnose(DiagnoseArgs),
-    /// Run the catbox embedded-runtime daemon.
-    #[command(hide = true)]
-    Daemon,
+    /// List saved catbox profiles and basic status.
+    List,
+    /// Start the embedded meow-rs runtime in the foreground.
+    Start(SelectorArgs),
+    /// Check the active or selected route.
+    Check(CheckArgs),
+    /// Export a directly usable client config.
+    Export(ExportArgs),
+    /// Remove a catbox-managed remote Xray deployment.
+    Uninstall(UninstallArgs),
 }
 
 #[derive(Debug, Args, Clone)]
@@ -60,11 +61,27 @@ pub struct SelectorArgs {
 }
 
 #[derive(Debug, Args, Clone)]
-pub struct DiagnoseArgs {
+pub struct CheckArgs {
     /// Profile, server, endpoint, host, IP, or ID prefix.
     pub selector: Option<String>,
 
     /// Per-check timeout in seconds.
     #[arg(long, default_value_t = 10)]
     pub timeout: u64,
+}
+
+#[derive(Debug, Args, Clone)]
+pub struct UninstallArgs {
+    /// Profile, server, host, IP, ID prefix, or SSH target: [user@]host[:port].
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Args, Clone)]
+pub struct ExportArgs {
+    /// Profile, server, endpoint, host, IP, or ID prefix.
+    pub selector: Option<String>,
+
+    /// Print the generated client config to stdout instead of writing a file.
+    #[arg(long)]
+    pub stdout: bool,
 }

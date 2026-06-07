@@ -2,7 +2,7 @@
 
 ## Goal
 
-Define safe remote setup, update, rollback, and future removal behavior for catbox-managed Xray-core servers.
+Define safe remote setup, update, rollback, and uninstall behavior for catbox-managed Xray-core servers.
 
 ## Principles
 
@@ -61,25 +61,33 @@ catbox should not overwrite `/usr/local/etc/xray/config.json` unless the user ex
 
 Setup must refuse to overwrite non-catbox files unless the user confirms adoption.
 
+Setup must also refuse to overwrite an existing catbox deployment:
+
+- If the marker, Xray binary, and service status show a usable deployment, setup skips remote installation and reports the matching local profile when one exists.
+- If any catbox-managed path exists but the deployment is not usable, setup fails and tells the user to run `catbox uninstall <target>` before retrying.
+- A clean redeploy is always `catbox uninstall <target>` followed by `catbox setup <target>`.
+
 ## Setup Transaction
 
 Remote setup stages:
 
 1. Probe remote host.
-2. Create directories.
-3. Upload or download Xray release into a versioned release directory.
-4. Verify the release asset against the `.dgst` `SHA2-256` value before extracting or installing.
-5. Verify binary runs with `xray version`.
-6. Generate or install TLS certificate and key under the catbox-managed config path.
-7. Write candidate config to a temporary path.
-8. Validate candidate config with Xray when supported.
-9. Write or update systemd unit.
-10. Atomically switch `current` symlink.
-11. Move candidate config into place.
-12. `systemctl daemon-reload`.
-13. `systemctl restart catbox-xray`.
-14. Verify service active and port listening.
-15. Write marker file.
+2. Check for an existing usable catbox deployment and skip setup when found.
+3. Check for partial catbox-managed paths and fail until `catbox uninstall <target>` cleans them.
+4. Create directories.
+5. Download Xray release and `.dgst` on the remote host into a temporary directory.
+6. Verify the release asset on the remote host against the `.dgst` `SHA2-256` value before extracting or installing.
+7. Verify binary runs with `xray version`.
+8. Generate or install TLS certificate and key under the catbox-managed config path.
+9. Write candidate config to a temporary path.
+10. Validate candidate config with Xray when supported.
+11. Write or update systemd unit.
+12. Atomically switch `current` symlink.
+13. Move candidate config into place.
+14. `systemctl daemon-reload`.
+15. `systemctl restart catbox-xray`.
+16. Verify service active and port listening.
+17. Write marker file.
 
 If any stage after backup fails, rollback should restore the previous service config and release symlink.
 
@@ -111,19 +119,20 @@ Rollback should:
 
 If rollback fails, catbox should report both the original failure and rollback failure, with manual recovery commands.
 
-## Removal Flow
+## Uninstall Flow
 
-Removal is not an MVP external command, but the UI should eventually support it.
+`catbox uninstall <name-or-ip>` is the required cleanup step before redeploying a host that already has catbox-managed remote state.
 
-Remove should:
+Uninstall should:
 
 - Stop and disable `catbox-xray.service`.
 - Remove `/etc/systemd/system/catbox-xray.service`.
 - Remove catbox-managed config path.
-- Optionally remove `/opt/catbox`.
+- Remove catbox-managed Xray release and marker paths.
 - Preserve local profile unless user confirms deletion.
+- Skip cleanly when no catbox-managed remote deployment exists.
 
-Removal must not delete adopted non-catbox Xray installs unless explicitly confirmed.
+Uninstall must not delete adopted non-catbox Xray installs unless explicitly confirmed.
 
 ## Remote Status Commands
 
@@ -153,4 +162,4 @@ Integration tests:
 
 - Use a local temporary directory to simulate remote filesystem writes.
 - Use mocked command runner for systemd and SSH.
-- Live SSH tests should be opt-in and use `catbox diagnose` as the final gate.
+- Live SSH tests should be opt-in and use `catbox check` as the final gate.

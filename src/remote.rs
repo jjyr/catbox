@@ -1,7 +1,7 @@
 use crate::profile::{Profile, Server};
-use crate::xray::{CachedXrayAsset, XrayConfigBundle};
+use crate::xray::{self, SelectedRelease, XrayConfigBundle};
 use anyhow::{Context, Result, bail};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -40,6 +40,38 @@ pub struct RemoteInstaller {
     target: SshTarget,
 }
 
+#[derive(Debug, Clone)]
+pub struct RemoteDeploymentStatus {
+    pub marker: bool,
+    pub xray_binary: bool,
+    pub service_active: bool,
+    pub any_catbox_path: bool,
+    pub marker_profile_id: Option<String>,
+    pub marker_server_id: Option<String>,
+}
+
+impl RemoteDeploymentStatus {
+    pub fn usable(&self) -> bool {
+        self.marker && self.xray_binary && self.service_active
+    }
+
+    pub fn exists(&self) -> bool {
+        self.marker || self.xray_binary || self.service_active || self.any_catbox_path
+    }
+
+    pub fn matches_profile(&self, profile: &Profile, server: &Server) -> bool {
+        self.marker_profile_id.as_deref() == Some(profile.id.as_str())
+            && self.marker_server_id.as_deref() == Some(server.id.as_str())
+    }
+
+    pub fn summary(&self) -> String {
+        format!(
+            "marker={} xray_binary={} service_active={} catbox_paths={}",
+            self.marker, self.xray_binary, self.service_active, self.any_catbox_path
+        )
+    }
+}
+
 impl RemoteInstaller {
     pub fn new(target: SshTarget) -> Self {
         Self { target }
@@ -50,28 +82,174 @@ impl RemoteInstaller {
         Ok(output.trim().to_string())
     }
 
+    pub fn resolve_xray_release(&self, tag: Option<&str>, arch: &str) -> Result<SelectedRelease> {
+        let metadata = self.remote_download_text(&xray::release_metadata_url(tag))?;
+        let asset = xray::select_release_asset(&metadata, tag, arch)?;
+        let dgst = self.remote_download_text(&asset.digest_url)?;
+        let sha256 = xray::parse_sha2_256(&dgst)?;
+        Ok(asset.with_sha256(sha256))
+    }
+
+    pub fn deployment_status(&self) -> Result<RemoteDeploymentStatus> {
+        let marker = self.remote_test("test -f /opt/catbox/state/server.json")?;
+        let marker_json = if marker {
+            Some(self.ssh_output("cat /opt/catbox/state/server.json")?)
+        } else {
+            None
+        };
+        let marker_value = marker_json
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let marker_profile_id = marker_value
+            .as_ref()
+            .and_then(|value| value.get("profile_id"))
+            .and_then(|value| value.as_str())
+            .map(ToString::to_string);
+        let marker_server_id = marker_value
+            .as_ref()
+            .and_then(|value| value.get("server_id"))
+            .and_then(|value| value.as_str())
+            .map(ToString::to_string);
+        Ok(RemoteDeploymentStatus {
+            marker,
+            xray_binary: self.remote_test("test -x /opt/catbox/xray/current/xray")?,
+            service_active: self.remote_test("systemctl is-active --quiet catbox-xray")?,
+            any_catbox_path: self.remote_test(
+                "test -e /opt/catbox/xray -o -e /opt/catbox/state -o -e /usr/local/etc/catbox-xray -o -e /etc/systemd/system/catbox-xray.service",
+            )?,
+            marker_profile_id,
+            marker_server_id,
+        })
+    }
+
+    pub fn install_xray_release(&self, release: &SelectedRelease) -> Result<()> {
+        let release_dir = format!("/opt/catbox/xray/releases/{}", release.tag);
+        let script = format!(
+            r#"set -eu
+sudo_cmd={}
+tag={}
+asset_name={}
+download_url={}
+digest_url={}
+expected_sha={}
+release_dir={}
+work_dir="/tmp/catbox-xray-${{tag}}"
+trap 'rm -rf "$work_dir"' EXIT
+
+fetch_to_file() {{
+    url="$1"
+    output="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fL --retry 3 -H 'User-Agent: catbox' -o "$output" "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -O "$output" --header='User-Agent: catbox' "$url"
+    else
+        echo "remote host needs curl or wget to download Xray" >&2
+        exit 127
+    fi
+}}
+
+hash_file() {{
+    path="$1"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$path" | awk '{{print tolower($1)}}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$path" | awk '{{print tolower($1)}}'
+    else
+        echo "remote host needs sha256sum or shasum to verify Xray" >&2
+        exit 127
+    fi
+}}
+
+extract_zip() {{
+    archive="$1"
+    output="$2"
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -q "$archive" -d "$output"
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 - "$archive" "$output" <<'PY'
+import os
+import pathlib
+import sys
+import zipfile
+
+archive = sys.argv[1]
+output = pathlib.Path(sys.argv[2]).resolve()
+prefix = str(output) + os.sep
+
+with zipfile.ZipFile(archive) as zf:
+    for member in zf.infolist():
+        target = (output / member.filename).resolve()
+        if str(target) != str(output) and not str(target).startswith(prefix):
+            raise RuntimeError("unsafe zip path: " + member.filename)
+        zf.extract(member, output)
+PY
+    else
+        echo "remote host needs unzip or python3 to install Xray" >&2
+        exit 127
+    fi
+}}
+
+rm -rf "$work_dir"
+mkdir -p "$work_dir/extracted"
+fetch_to_file "$download_url" "$work_dir/$asset_name"
+fetch_to_file "$digest_url" "$work_dir/$asset_name.dgst"
+digest_sha="$(awk -F= '/^SHA2-256[[:space:]]*=/ {{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}}' "$work_dir/$asset_name.dgst")"
+if [ -z "$digest_sha" ]; then
+    echo "Xray digest sidecar missing SHA2-256" >&2
+    exit 1
+fi
+if [ "$digest_sha" != "$expected_sha" ]; then
+    echo "Xray digest sidecar changed: expected $expected_sha got $digest_sha" >&2
+    exit 1
+fi
+actual_sha="$(hash_file "$work_dir/$asset_name")"
+if [ "$actual_sha" != "$digest_sha" ]; then
+    echo "Xray asset digest mismatch: expected $digest_sha got $actual_sha" >&2
+    exit 1
+fi
+extract_zip "$work_dir/$asset_name" "$work_dir/extracted"
+test -f "$work_dir/extracted/xray" || {{
+    echo "Xray asset did not contain xray binary" >&2
+    exit 1
+}}
+chmod 0755 "$work_dir/extracted/xray"
+$sudo_cmd mkdir -p "$release_dir"
+$sudo_cmd install -D -m 0755 "$work_dir/extracted/xray" "$release_dir/xray"
+"$release_dir/xray" version >/dev/null
+if [ -f "$work_dir/extracted/geoip.dat" ]; then
+    $sudo_cmd install -D -m 0644 "$work_dir/extracted/geoip.dat" "$release_dir/geoip.dat"
+fi
+if [ -f "$work_dir/extracted/geosite.dat" ]; then
+    $sudo_cmd install -D -m 0644 "$work_dir/extracted/geosite.dat" "$release_dir/geosite.dat"
+fi
+rm -rf "$work_dir"
+"#,
+            shell_quote(self.sudo()),
+            shell_quote(&release.tag),
+            shell_quote(&release.asset_name),
+            shell_quote(&release.download_url),
+            shell_quote(&release.digest_url),
+            shell_quote(&release.sha256),
+            shell_quote(&release_dir),
+        );
+        self.ssh_checked(&format!("sh -c {}", shell_quote(&script)))
+    }
+
     pub fn install(
         &self,
         profile: &Profile,
         server: &Server,
-        asset: &CachedXrayAsset,
+        release: &SelectedRelease,
         bundle: &XrayConfigBundle,
         staging_dir: &Path,
     ) -> Result<()> {
-        let release_dir = format!("/opt/catbox/xray/releases/{}", asset.release.tag);
+        let release_dir = format!("/opt/catbox/xray/releases/{}", release.tag);
         self.ssh_checked(&format!(
             "{} mkdir -p {} /opt/catbox/state /usr/local/etc/catbox-xray/certs",
             self.sudo(),
             shell_quote(&release_dir)
         ))?;
-
-        self.install_local_file(&asset.xray_bin, &format!("{release_dir}/xray"), "0755")?;
-        if let Some(path) = &asset.geoip {
-            self.install_local_file(path, &format!("{release_dir}/geoip.dat"), "0644")?;
-        }
-        if let Some(path) = &asset.geosite {
-            self.install_local_file(path, &format!("{release_dir}/geosite.dat"), "0644")?;
-        }
 
         let config_path = staging_dir.join("config.json");
         let cert_path = staging_dir.join("server.crt");
@@ -111,8 +289,8 @@ impl RemoteInstaller {
             "profile_id": profile.id,
             "service_name": "catbox-xray",
             "config_path": "/usr/local/etc/catbox-xray/config.json",
-            "current_release": asset.release.tag,
-            "asset_sha2_256": asset.release.sha256,
+            "current_release": release.tag,
+            "asset_sha2_256": release.sha256,
         });
         let marker_path = staging_dir.join("server.json");
         std::fs::write(&marker_path, serde_json::to_vec_pretty(&marker)?)?;
@@ -130,10 +308,44 @@ impl RemoteInstaller {
         Ok(())
     }
 
+    pub fn uninstall(&self) -> Result<()> {
+        let script = r#"
+set -eu
+systemctl stop catbox-xray >/dev/null 2>&1 || true
+systemctl disable catbox-xray >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/catbox-xray.service
+systemctl daemon-reload >/dev/null 2>&1 || true
+rm -rf /opt/catbox/xray /opt/catbox/state /usr/local/etc/catbox-xray
+"#;
+        self.ssh_checked(&format!("{} sh -c {}", self.sudo(), shell_quote(script)))
+    }
+
     pub fn remote_status(&self) -> Result<String> {
         self.ssh_output(
             "test -f /opt/catbox/state/server.json && systemctl is-active catbox-xray || true",
         )
+    }
+
+    fn remote_test(&self, command: &str) -> Result<bool> {
+        Ok(self.ssh_raw(command)?.status.success())
+    }
+
+    fn remote_download_text(&self, url: &str) -> Result<String> {
+        let script = format!(
+            r#"set -eu
+url={}
+if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -H 'Accept: application/vnd.github+json' -H 'User-Agent: catbox' "$url"
+elif command -v wget >/dev/null 2>&1; then
+    wget -qO- --header='Accept: application/vnd.github+json' --header='User-Agent: catbox' "$url"
+else
+    echo "remote host needs curl or wget to fetch Xray release metadata" >&2
+    exit 127
+fi
+"#,
+            shell_quote(url)
+        );
+        self.ssh_output(&format!("sh -c {}", shell_quote(&script)))
     }
 
     fn install_local_file(&self, local: &Path, remote: &str, mode: &str) -> Result<()> {
@@ -263,5 +475,35 @@ mod tests {
     fn quote_shell_value() {
         assert_eq!(shell_quote("/opt/catbox/xray"), "/opt/catbox/xray");
         assert_eq!(shell_quote("a b"), "'a b'");
+    }
+
+    #[test]
+    fn deployment_status_marks_complete_install_usable() {
+        let status = RemoteDeploymentStatus {
+            marker: true,
+            xray_binary: true,
+            service_active: true,
+            any_catbox_path: true,
+            marker_profile_id: None,
+            marker_server_id: None,
+        };
+
+        assert!(status.usable());
+        assert!(status.exists());
+    }
+
+    #[test]
+    fn deployment_status_marks_partial_install_existing_but_not_usable() {
+        let status = RemoteDeploymentStatus {
+            marker: false,
+            xray_binary: false,
+            service_active: false,
+            any_catbox_path: true,
+            marker_profile_id: None,
+            marker_server_id: None,
+        };
+
+        assert!(!status.usable());
+        assert!(status.exists());
     }
 }

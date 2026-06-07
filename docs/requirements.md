@@ -2,13 +2,13 @@
 
 ## Goal
 
-Build `catbox`, an interactive Rust terminal UI with a small CLI surface. It helps a user provision, inspect, connect to, disconnect from, diagnose, edit, and export proxy profiles with an SSH-like workflow.
+Build `catbox`, a guided Rust CLI with a small command surface. It helps a user provision, inspect, start, check, and export proxy profiles with an SSH-like workflow.
 
 The product should make routine proxy operations simple while preserving enough escape hatches for manual SSH inspection and repair.
 
-catbox should support multiple servers and multiple proxy protocols in its model. The MVP implementation only needs one remote server implementation and one protocol family: Xray-core with VLESS over TLS and XTLS Vision.
+catbox should support multiple servers and multiple proxy protocols in its model. The MVP implementation only needs one remote server implementation and one protocol family: Xray-core with VLESS over TLS.
 
-The default user experience is `catbox`, which opens an interactive UI. Non-interactive commands are intentionally limited to setup, connect, disconnect, and diagnose.
+Running `catbox` without a command prints help. Commands that need a profile selector open an interactive terminal selector when the selector is omitted.
 
 ## Primary Dependency
 
@@ -19,7 +19,7 @@ Relevant observed `meow-rs` capabilities:
 - Rust workspace with reusable `meow-*` crates and a `meow` CLI binary in `crates/meow-app`.
 - Config-driven runtime through embedded `meow-rs` crates.
 - Config validation through embedded `meow_config::load_config`.
-- Upstream service helpers exist in the `meow` binary, but catbox MVP uses its own daemon process.
+- Upstream service helpers exist in the `meow` binary, but catbox MVP embeds `meow-rs` directly and runs the local runtime in the foreground for `catbox start`.
 - Local listeners: mixed, HTTP, SOCKS5, and TProxy.
 - REST API, when `external-controller` is configured:
   - `GET /version`
@@ -38,34 +38,28 @@ Important observed limitation:
 Remote server requirement:
 
 - MVP remote server implementation: [XTLS/Xray-core](https://github.com/XTLS/Xray-core).
-- MVP protocol: VLESS over TLS with `flow: xtls-rprx-vision`.
-- `meow-rs` remains the local client/runtime for generated VLESS Vision outbound profiles.
+- MVP protocol: VLESS over TLS without `flow` by default.
+- `meow-rs` remains the local client/runtime for generated VLESS outbound profiles.
+- Live testing against Xray-core 26.6.1 found the current `meow-rs` Vision wire format incompatible with Xray's current `XtlsPadding` format, so `flow: xtls-rprx-vision` is deferred until `meow-rs` is updated.
 - REALITY support is deferred until `meow-rs` supports `reality-opts`.
 
-## Interactive UI First
+## Guided CLI First
 
-`catbox` without arguments opens the main interactive UI.
+The CLI should be usable without memorizing IDs:
 
-The UI is the primary place for:
-
-- Profile list and status inspection.
-- Server list and per-server endpoint inspection.
-- Guided setup.
-- Connect and disconnect.
-- Diagnose.
-- Edit profile.
-- Export profile.
-- SSH into a host for manual checks.
-- View remote service status and logs.
-- View local runtime state, API state, delay, and traffic.
+- `catbox list` shows saved profiles, host, remote/service state, and last ping latency.
+- `catbox start`, `catbox check`, `catbox export`, and `catbox uninstall` open an interactive selector when no target is provided.
+- The selector lists name, host IP, and last ping latency in alphabetical order by name.
+- `catbox start` keeps the embedded runtime in the foreground and stops on Ctrl-C.
+- `catbox start` prints both the local proxy address and the meow Web UI URL.
 
 ## External Commands
 
-External commands are thin wrappers over the same operation layer used by the UI. They exist for bootstrapping, quick connect/disconnect, and automated verification.
+External commands are thin wrappers over the same operation layer. They exist for bootstrapping, status inspection, starting the local runtime, exporting client config, and automated verification.
 
 ### `catbox setup <ip>`
 
-Run the setup flow for a remote host. In an interactive terminal, this can open the same guided setup screens used by the UI. In scripted mode, it should accept flags later, but MVP can remain guided.
+Run the setup flow for a remote host. The MVP uses line-oriented guided output: each stage states what it is doing, then prints a success or failure marker before moving to the next stage.
 
 Expected behavior:
 
@@ -75,7 +69,8 @@ Expected behavior:
 - Create or update a remote VLESS TLS inbound service through Xray-core.
 - Generate required credentials such as a UUID, API secret, and local alias.
 - Generate a self-signed TLS certificate for MVP defaults unless the user provides certificate paths.
-- Download Xray-core from official releases and verify the downloaded asset against the release `.dgst` SHA2-256 digest before installing.
+- Make the remote host download Xray-core from official releases and verify the downloaded asset against the release `.dgst` SHA2-256 digest before installing.
+- Do not require the local machine to access GitHub or the public internet during setup; local setup traffic should be SSH/SCP to the target only.
 - Store a local profile under `~/.catbox`.
 - Assign a simple random alias for later operations.
 - Leave enough metadata to detect future status as running, stopped, or not initialized.
@@ -83,45 +78,74 @@ Expected behavior:
 Required setup wizard inputs:
 
 - SSH target: host/IP, optional user, SSH port, identity file or agent usage.
-- Remote install method: download or install Xray-core for the target platform.
+- Remote install method: remote HTTPS download and install Xray-core for the target platform.
 - Remote service settings: service name, install directory, config path, log path, listen port, firewall behavior.
 - Server selection: create a new server entry or add a new protocol endpoint to an existing server entry.
-- Protocol selection: VLESS TLS with XTLS Vision for MVP; future versions may add additional protocols and REALITY.
+- Protocol selection: VLESS TLS for MVP; future versions may add Vision, additional protocols, and REALITY.
 - TLS settings: generated self-signed certificate by default, or user-provided certificate and key paths.
 - Local client settings: local mixed/SOCKS/HTTP port, API port, mode, DNS behavior.
 - Profile export policy: directly usable export includes required connection secrets by default; redacted export is an explicit review/support mode.
 
-### `catbox connect <name-or-ip>`
+### `catbox list`
 
-Start or switch the local `meow-rs` client to use a profile, server, or protocol endpoint.
+List saved catbox profiles and basic status.
+
+Expected behavior:
+
+- Read profiles from `~/.catbox/profiles`.
+- Sort rows by profile name.
+- Show `name`, `id`, `host`, `remote`, `service`, and `ping`.
+- Refresh the ping latency using a TCP connect probe to the configured VLESS port.
+- Verify the remote catbox marker over SSH before reporting `installed/running`; if a catbox deployment exists on the host but belongs to a different local profile, show `not-initialized` with service `mismatch`.
+- Store the latest ping latency in the local profile for later interactive selection.
+
+### `catbox start [name-or-ip]`
+
+Start the local `meow-rs` client for a profile, server, or protocol endpoint.
 
 Expected behavior:
 
 - Resolve the argument to one profile/server endpoint by alias, ID prefix, host, or IP.
+- If no argument is provided, open the interactive selector.
 - Generate a local `meow-rs` config from the profile.
 - Validate the config with embedded `meow_config::load_config`.
-- Start or update the local catbox daemon runtime.
+- Start the embedded runtime in the foreground.
 - Verify API reachability and proxy delay when possible.
 - Record active connection state under `~/.catbox`.
+- Print the local proxy address and meow Web UI URL.
+- Stop cleanly on Ctrl-C.
 
-### `catbox disconnect <name-or-ip>`
+### `catbox export [name-or-ip]`
 
-Disconnect the local runtime from a profile, server, or protocol endpoint.
-
-Expected behavior:
-
-- Resolve the target profile.
-- Stop the matching TUI-owned runtime or daemon-owned runtime when controllable.
-- Preserve the stored profile.
-- Show final local state.
-
-### `catbox diagnose [name-or-ip]`
-
-Diagnose whether the current or selected route is usable.
+Export a directly usable client config.
 
 Expected behavior:
 
-- Resolve the selected profile/server/endpoint, or use the active connection when no selector is provided.
+- Resolve the selector or open the interactive selector.
+- Generate a client-side meow config containing the endpoint secrets required to connect.
+- Do not export the remote TLS private key.
+- Write the export file with owner-only permissions by default.
+- Support stdout output for scripting.
+
+### `catbox uninstall [name-or-ip]`
+
+Remove a catbox-managed remote deployment before a clean redeploy.
+
+Expected behavior:
+
+- Resolve the target from a local profile selector, open the interactive selector, or parse an explicit SSH target.
+- Stop and disable `catbox-xray`.
+- Remove the catbox-managed remote service file, Xray release directory, marker file, and Xray config/cert directory.
+- Preserve local profiles by default.
+- If no remote catbox deployment exists, skip cleanly.
+
+### `catbox check [name-or-ip]`
+
+Check whether the current or selected route is usable.
+
+Expected behavior:
+
+- Resolve the selected profile/server/endpoint, or open the interactive selector when no selector is provided.
 - Validate the stored profile and generated configs.
 - Check local `meow-rs` runtime state and API reachability.
 - Check remote SSH, Xray-core install marker, service status, configured port, and generated config when SSH metadata is available.
@@ -131,37 +155,7 @@ Expected behavior:
 - Print line-oriented progress with per-check status markers and a short final conclusion.
 - Exit non-zero when required checks fail.
 
-`diagnose` is the primary command used by automated tests for end-to-end verification. Tests should assert the exit code and key output markers.
-
-## TUI Design Requirements
-
-Primary screen:
-
-- Profile/server table as the main focus.
-- Status, ping, proxy delay, local connection state, and remote service state visible without opening details.
-- Keyboard-first navigation.
-- Fast actions for connect, disconnect, diagnose, setup, edit, export, SSH, logs, and refresh.
-
-Suggested layout:
-
-- Left/main: sortable profile table.
-- Right/details: selected profile details, recent checks, service summary, local runtime summary.
-- Bottom/action bar: available actions and current operation progress.
-- Modal wizard: setup and export confirmation flows.
-- Log pane: remote `journalctl`/service logs or local runtime logs.
-
-Manual operations must be first-class:
-
-- Open SSH shell to selected target.
-- Run remote status checks.
-- Tail remote logs.
-- Show exact remote commands before destructive actions.
-
-Edit and export are UI-first workflows:
-
-- Edit opens `$EDITOR` from the UI action, falling back only when `$EDITOR` is unset.
-- Export is available from the selected profile/server/endpoint detail view.
-- A future external `import` command can be added when the export contract is finalized.
+`check` is the primary command used by automated tests for end-to-end verification. Tests should assert the exit code and key output markers.
 
 ## Local State Requirements
 
@@ -227,7 +221,7 @@ tls = true
 servername = "203.0.113.10"
 skip_cert_verify = true
 udp = true
-flow = "xtls-rprx-vision"
+flow = ""
 
 [local]
 mixed_port = 7890

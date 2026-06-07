@@ -1,8 +1,8 @@
-# Diagnose Spec
+# Check Spec
 
 ## Goal
 
-`catbox diagnose [name-or-ip]` verifies whether the active or selected route is usable and whether traffic exits through an expected IP.
+`catbox check [name-or-ip]` verifies whether the active or selected route is usable and whether traffic exits through an expected IP.
 
 It is both:
 
@@ -18,13 +18,13 @@ It is both:
 ## Command Shape
 
 ```sh
-catbox diagnose [name-or-ip]
-catbox diagnose [name-or-ip] --timeout 10
+catbox check [name-or-ip]
+catbox check [name-or-ip] --timeout 10
 ```
 
 Selector behavior:
 
-- No selector: diagnose the active connection.
+- No selector: open the interactive selector.
 - Selector provided: resolve profile, server, endpoint, host, IP, or ID prefix.
 
 ## Check Phases
@@ -76,7 +76,7 @@ Remote failures should include the command that failed and the stderr summary.
 
 ### 5. Egress IP
 
-Diagnose should query multiple public IP endpoints directly and through the selected route.
+Check should query multiple public IP endpoints directly and through the selected route.
 
 Default endpoint candidates:
 
@@ -106,7 +106,7 @@ Reasoning:
 
 ### 6. Google Connectivity
 
-Diagnose should test Google reachability through the selected route.
+Check should test Google reachability through the selected route.
 
 Default checks:
 
@@ -188,7 +188,7 @@ Tests that require strict success should assert exit code `0`, the final `Conclu
 
 ## Test Strategy
 
-Use `diagnose` as the main e2e gate.
+Use `check` as the main e2e gate.
 
 Recommended test assertions:
 

@@ -2,14 +2,14 @@
 
 ## Goal
 
-Provision remote Xray-core servers over SSH and generate matching local `meow-rs` VLESS TLS outbound profiles using `flow: xtls-rprx-vision`.
+Provision remote Xray-core servers over SSH and generate matching local `meow-rs` VLESS TLS outbound profiles.
 
 The MVP supports:
 
 - Remote server runtime: Xray-core.
-- Remote inbound protocol: VLESS over TLS with XTLS Vision.
+- Remote inbound protocol: VLESS over TLS.
 - Local client runtime: `meow-rs`.
-- Local outbound protocol: VLESS over TLS with XTLS Vision.
+- Local outbound protocol: VLESS over TLS.
 - Multiple servers in the catbox profile model.
 - One or more VLESS endpoints per server, even if the first implementation creates only one endpoint per setup run.
 
@@ -28,9 +28,9 @@ In scope:
 - Install Xray-core on a Linux server reachable over SSH.
 - Create a catbox-managed Xray config with one VLESS TLS inbound.
 - Install and manage an Xray systemd service.
-- Generate a matching local `meow-rs` VLESS Vision outbound config.
+- Generate a matching local `meow-rs` VLESS outbound config.
 - Store server and endpoint metadata in `~/.catbox`.
-- Display Xray install and service status in the UI and `catbox diagnose`.
+- Display Xray install and service status in `catbox list` and `catbox check`.
 
 Out of scope for MVP:
 
@@ -42,7 +42,7 @@ Out of scope for MVP:
 
 Compatibility note:
 
-- `meow-rs` supports VLESS outbound and `flow: xtls-rprx-vision`, but does not support `reality-opts`. The MVP therefore uses standard TLS instead of REALITY.
+- `meow-rs` supports VLESS outbound, but live testing found its current `flow: xtls-rprx-vision` wire format incompatible with Xray-core 26.6.1. The MVP therefore uses standard TLS without Vision or REALITY.
 
 ## Remote Requirements
 
@@ -60,7 +60,9 @@ Decisions:
 - Setup uses the current newest release entry returned by the releases page/API at install time.
 - catbox does not auto-update Xray after setup.
 - catbox stores the selected release tag and asset name in the profile/server metadata.
-- catbox must verify downloaded artifacts with the release-provided `.dgst` sidecar before installing.
+- The remote host downloads Xray release metadata, the selected asset, and the release-provided `.dgst` sidecar.
+- The local machine must not need direct GitHub or public internet access during setup; it only needs SSH/SCP reachability to the target.
+- catbox must verify downloaded artifacts with the release-provided `.dgst` sidecar on the remote host before installing.
 - Digest verification must use the `SHA2-256` value from `.dgst`; MD5 and SHA1 are informational only.
 - MVP remote OS/architecture support is Linux `x86_64` and Linux `aarch64`.
 
@@ -91,7 +93,6 @@ MVP server config shape:
         "clients": [
           {
             "id": "generated-uuid",
-            "flow": "xtls-rprx-vision",
             "level": 0,
             "email": "catbox-vless-main"
           }
@@ -129,7 +130,7 @@ MVP server config shape:
 Notes:
 
 - The Xray VLESS inbound documentation uses `settings.clients` and requires VLESS `decryption` to be explicitly set to `"none"`.
-- VLESS Vision requires an encrypting outer transport. MVP uses TLS.
+- MVP uses TLS as the encrypting transport and omits VLESS `flow` by default.
 - To keep `catbox setup <ip>` simple, setup generates a self-signed TLS certificate by default and configures the local `meow-rs` profile with `skip-cert-verify: true`.
 - catbox may generate the self-signed certificate locally and upload it over SSH; setup should not require `openssl` to be installed on the remote host.
 - The generated certificate should include the selected server host/IP and `servername` in SANs when possible, even though MVP clients use `skip-cert-verify: true`.
@@ -148,7 +149,6 @@ proxies:
     uuid: generated-uuid
     network: tcp
     tls: true
-    flow: xtls-rprx-vision
     servername: 203.0.113.10
     skip-cert-verify: true
     udp: true
@@ -164,7 +164,7 @@ rules:
   - MATCH,Proxy
 ```
 
-This local config is compatible with current `meow-rs` VLESS outbound support because it does not require `reality-opts`.
+This local config is compatible with current `meow-rs` VLESS outbound support because it does not require `flow` or `reality-opts`.
 
 ## Remote File Layout
 
@@ -215,28 +215,29 @@ download_url = "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray
 installed_at = "2026-06-07T00:00:00Z"
 ```
 
-Download strategy:
+Remote download strategy:
 
-1. Fetch release metadata from GitHub.
-2. Select the newest release entry at setup time.
-3. Select asset by OS/architecture.
-4. Download asset and matching `.dgst` sidecar.
-5. Verify SHA-256.
-6. Upload to remote or download directly on remote.
+1. Run a remote `curl` or `wget` command over SSH to fetch release metadata from GitHub.
+2. Parse the returned metadata locally to avoid requiring `jq` on the remote host.
+3. Select the newest release entry at setup time unless `--xray-tag` is provided.
+4. Select asset by OS/architecture.
+5. Run remote `curl` or `wget` commands to download the selected asset and matching `.dgst` sidecar.
+6. Verify SHA-256 on the remote host.
+7. Extract and install the verified asset into a versioned catbox release directory.
 
-Recommendation:
+Requirements:
 
-- Prefer remote download when the remote has outbound HTTPS access.
-- Fall back to local download plus upload over SSH/SCP.
-- Cache downloaded assets under `~/.catbox/cache/xray/<tag>/`.
+- The target host needs outbound HTTPS access to GitHub releases.
+- The target host needs `curl` or `wget`, `unzip` or `python3`, and `sha256sum` or `shasum`.
+- There is no local download/cache fallback in the MVP.
 
 Digest verification:
 
 The Xray `.dgst` sidecar is a digest file rather than a detached public-key signature. catbox treats it as an official release checksum source and verifies the selected asset with SHA2-256.
 
-1. Download the selected asset and its matching `.dgst` sidecar.
+1. Download the selected asset and its matching `.dgst` sidecar on the remote host.
 2. Parse the `.dgst` file and require a `SHA2-256` line.
-3. Compute SHA-256 over the downloaded asset bytes.
+3. Compute SHA-256 over the downloaded asset bytes on the remote host.
 4. Compare the computed value with the `.dgst` `SHA2-256` value using exact lowercase hex comparison after normalization.
 5. Abort setup before any remote install or service mutation if digest verification fails or the `.dgst` sidecar is missing.
 
@@ -265,7 +266,7 @@ SHA2-512= ...
    - local mixed/API ports,
    - export secret policy.
 5. Generate endpoint UUID, TLS certificate if needed, and profile IDs.
-6. Download and verify Xray release asset against `.dgst` SHA2-256.
+6. Download and verify Xray release asset against `.dgst` SHA2-256 on the remote host.
 7. Write Xray config to a catbox-managed path.
 8. Install or update `catbox-xray.service`.
 9. Start or restart the service.
@@ -289,6 +290,7 @@ Derived status:
 - `not initialized`: SSH succeeds, but catbox marker/config/service is absent.
 - `running`: marker exists and systemd service is active.
 - `stopped`: marker exists and systemd service is inactive.
+- `mismatch`: a catbox deployment exists on the host, but the remote marker profile/server IDs do not match the local profile row.
 - `failed`: marker exists and systemd reports failed or config validation fails.
 - `unknown`: SSH or status command cannot complete.
 
@@ -305,23 +307,23 @@ The MVP setup flow creates or updates one server entry at a time. The profile sc
 
 - Multiple server entries in one profile.
 - Multiple VLESS endpoints under one server.
-- Selecting a default endpoint for `catbox connect`.
+- Selecting a default endpoint for `catbox start`.
 - Explicit endpoint addressing for later commands.
 
 Suggested selectors:
 
 ```text
-catbox connect <profile>
-catbox connect <server>
-catbox connect <server>/<endpoint>
-catbox connect <host-or-ip>
+catbox start <profile>
+catbox start <server>
+catbox start <server>/<endpoint>
+catbox start <host-or-ip>
 ```
 
 Ambiguous selectors should produce a short disambiguation table instead of guessing.
 
 ## Security Notes
 
-- MVP uses VLESS over TLS with `flow: xtls-rprx-vision` rather than plain TCP VLESS.
+- MVP uses VLESS over TLS rather than plain TCP VLESS.
 - Endpoint UUIDs and exported profiles containing UUIDs are secrets.
 - Generated TLS private keys stay on the remote server profile/config path.
 - Directly usable exports include endpoint UUIDs and local TLS verification settings, but not the remote TLS private key.
@@ -334,8 +336,9 @@ Implementation should eventually verify:
 - Generated Xray JSON parses.
 - `xray -test -config <path>` succeeds when Xray supports the test flag on the target version.
 - Generated `meow-rs` YAML passes embedded `meow_config::load_config` validation.
-- Generated `meow-rs` YAML uses VLESS TLS with `flow: xtls-rprx-vision` and does not contain `reality-opts`.
+- Generated `meow-rs` YAML uses VLESS TLS without `flow` and does not contain `reality-opts`.
 - Xray release artifacts are verified against `.dgst` SHA2-256 before installation.
 - `systemctl is-active catbox-xray` returns `active` after setup.
-- The UI and `catbox diagnose` show `running` for the new server.
-- `catbox connect <name>` starts or updates the local catbox daemon, which embeds `meow-rs`, and sees the VLESS proxy through the local API.
+- `catbox list` shows `running` for a reachable new server.
+- `catbox start <name>` starts the local embedded `meow-rs` runtime in the foreground and prints the local proxy and Web UI addresses.
+- `catbox check <name>` verifies the active route through the local API.

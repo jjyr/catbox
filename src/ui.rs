@@ -1,8 +1,5 @@
-use crate::daemon::{self, DaemonRequest};
-use crate::meow::{self, EmbeddedRuntime, RuntimeOwner};
-use crate::profile::{Endpoint, Profile, Server, Store};
-use crate::xray;
-use anyhow::Result;
+use crate::profile::{ResolvedEndpoint, Store};
+use anyhow::{Result, bail};
 use crossterm::event::{self, Event, KeyCode};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -14,36 +11,42 @@ use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
-use std::io;
+use std::io::{self, IsTerminal};
 use std::time::Duration;
 
-pub async fn run() -> Result<()> {
+pub fn select_endpoint(store: &Store, title: &str) -> Result<ResolvedEndpoint> {
+    if !io::stdout().is_terminal() {
+        bail!("selector is required when stdout is not a terminal");
+    }
+
+    let candidates = load_candidates(store)?;
+    if candidates.is_empty() {
+        bail!("no profiles found under {}", store.profiles_dir().display());
+    }
+
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let result = run_loop(&mut terminal).await;
+    let result = run_selector_loop(&mut terminal, title, &candidates);
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
+
     result
 }
 
-async fn run_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
-    let store = Store::open_default()?;
+fn run_selector_loop(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    title: &str,
+    candidates: &[Candidate],
+) -> Result<ResolvedEndpoint> {
     let mut selected = 0usize;
-    let mut runtime: Option<EmbeddedRuntime> = None;
-    let mut message = String::from("Enter/c connect  d disconnect  s ssh command  q quit");
 
     loop {
-        let rows = load_rows(&store);
-        if selected >= rows.len() && !rows.is_empty() {
-            selected = rows.len() - 1;
-        }
-
         terminal.draw(|frame| {
             let area = frame.area();
             let chunks = Layout::default()
@@ -51,36 +54,31 @@ async fn run_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Resu
                 .constraints([
                     Constraint::Length(3),
                     Constraint::Min(5),
-                    Constraint::Length(4),
+                    Constraint::Length(3),
                 ])
                 .split(area);
 
-            let title = Paragraph::new(Line::from(vec![
+            let header = Paragraph::new(Line::from(vec![
                 Span::styled(
-                    "catbox",
+                    title,
                     Style::default()
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::raw("  interactive proxy manager"),
+                Span::raw("  select a profile"),
             ]))
             .block(Block::default().borders(Borders::ALL));
-            frame.render_widget(title, chunks[0]);
+            frame.render_widget(header, chunks[0]);
 
-            let body = if rows.is_empty() {
-                "No profiles yet.\n\nRun: catbox setup <ip>".to_string()
-            } else {
-                render_rows(&rows, selected, runtime.as_ref())
-            };
+            let body = render_candidates(candidates, selected);
             let list = Paragraph::new(body)
                 .block(Block::default().title("Profiles").borders(Borders::ALL))
                 .wrap(Wrap { trim: false });
             frame.render_widget(list, chunks[1]);
 
-            let actions = Paragraph::new(message.as_str())
-                .block(Block::default().title("Actions").borders(Borders::ALL))
-                .wrap(Wrap { trim: false });
-            frame.render_widget(actions, chunks[2]);
+            let footer = Paragraph::new("↑/↓ select    Enter confirm    Esc/q cancel")
+                .block(Block::default().borders(Borders::ALL));
+            frame.render_widget(footer, chunks[2]);
         })?;
 
         if !event::poll(Duration::from_millis(250))? {
@@ -90,149 +88,66 @@ async fn run_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Resu
             continue;
         };
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => break,
             KeyCode::Up => selected = selected.saturating_sub(1),
             KeyCode::Down => {
-                if selected + 1 < rows.len() {
+                if selected + 1 < candidates.len() {
                     selected += 1;
                 }
             }
-            KeyCode::Enter | KeyCode::Char('c') => {
-                if let Some(row) = rows.get(selected) {
-                    match connect_selected(&store, row, runtime.take()).await {
-                        Ok(next_runtime) => {
-                            let active = next_runtime.active();
-                            message = format!(
-                                "connected {} mixed={} pid={}",
-                                row.profile.name, active.mixed_addr, active.owner_pid
-                            );
-                            runtime = Some(next_runtime);
-                        }
-                        Err(err) => {
-                            message = format!("connect failed: {err}");
-                            runtime = None;
-                        }
-                    }
-                }
-            }
-            KeyCode::Char('d') => {
-                if let Some(current) = runtime.take() {
-                    match current.stop(&store).await {
-                        Ok(active) => {
-                            message = format!("disconnected pid={}", active.owner_pid);
-                        }
-                        Err(err) => {
-                            message = format!("disconnect failed: {err}");
-                        }
-                    }
-                } else {
-                    message = String::from("no TUI-owned runtime");
-                }
-            }
-            KeyCode::Char('s') => {
-                if let Some(row) = rows.get(selected) {
-                    message = format!(
-                        "ssh -p {} {}@{}",
-                        row.server.ssh_port, row.server.ssh_user, row.server.host
-                    );
-                }
-            }
+            KeyCode::Enter => return Ok(candidates[selected].resolved.clone()),
+            KeyCode::Esc | KeyCode::Char('q') => bail!("selection cancelled"),
             _ => {}
         }
     }
-
-    if let Some(current) = runtime.take() {
-        let _ = current.stop(&store).await;
-    }
-    Ok(())
 }
 
-async fn connect_selected(
-    store: &Store,
-    row: &UiRow,
-    previous: Option<EmbeddedRuntime>,
-) -> Result<EmbeddedRuntime> {
-    if let Some(current) = previous {
-        current.stop(store).await?;
-    }
-    let _ = daemon::request(store, DaemonRequest::Disconnect { selector: None }).await;
-
-    let yaml = meow::generate_config(&row.profile, &row.endpoint);
-    let (meow_path, _) = store.write_generated(
-        &row.profile,
-        &row.server,
-        &yaml,
-        &xray::generate_config_json(&row.endpoint)?,
-    )?;
-    meow::validate_config_path(&meow_path).await?;
-    let runtime = meow::start_runtime(
-        &meow_path,
-        store,
-        &row.profile,
-        &row.server.id,
-        &row.endpoint,
-        RuntimeOwner::Tui,
-    )
-    .await?;
-    if let Err(err) = meow::wait_until_ready(runtime.active(), Duration::from_secs(5)).await {
-        let _ = runtime.stop(store).await;
-        return Err(err);
-    }
-    Ok(runtime)
+fn render_candidates(candidates: &[Candidate], selected: usize) -> String {
+    let mut lines = vec![format!("  {:<24} {:<18} {:<8}", "NAME", "HOST IP", "PING")];
+    lines.extend(candidates.iter().enumerate().map(|(idx, candidate)| {
+        let marker = if idx == selected { ">" } else { " " };
+        format!(
+            "{marker} {:<24} {:<18} {:<8}",
+            candidate.resolved.profile.name,
+            candidate.resolved.server.host,
+            format_ping(candidate.resolved.server.status.ping_ms)
+        )
+    }));
+    lines.join("\n")
 }
 
-fn render_rows(rows: &[UiRow], selected: usize, runtime: Option<&EmbeddedRuntime>) -> String {
-    rows.iter()
-        .enumerate()
-        .map(|(idx, row)| {
-            let marker = if idx == selected { ">" } else { " " };
-            let local = runtime
-                .and_then(|runtime| {
-                    (runtime.active().endpoint_id == row.endpoint.id).then_some("running")
-                })
-                .unwrap_or("stopped");
-            format!(
-                "{} {:<18} {:<18} {:<12} remote={:<10} local={:<8} host={}:{}",
-                marker,
-                row.profile.name,
-                row.server.name,
-                row.endpoint.name,
-                row.server.status.service,
-                local,
-                row.server.host,
-                row.endpoint.vless.port
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+fn load_candidates(store: &Store) -> Result<Vec<Candidate>> {
+    let mut candidates = Vec::new();
+    for (profile, path) in store.load_profiles()? {
+        for server in &profile.servers {
+            for endpoint in &server.endpoints {
+                candidates.push(Candidate {
+                    resolved: ResolvedEndpoint {
+                        profile: profile.clone(),
+                        server: server.clone(),
+                        endpoint: endpoint.clone(),
+                        profile_path: path.clone(),
+                    },
+                });
+            }
+        }
+    }
+    candidates.sort_by(|a, b| {
+        a.resolved
+            .profile
+            .name
+            .cmp(&b.resolved.profile.name)
+            .then_with(|| a.resolved.server.host.cmp(&b.resolved.server.host))
+            .then_with(|| a.resolved.endpoint.name.cmp(&b.resolved.endpoint.name))
+    });
+    Ok(candidates)
+}
+
+fn format_ping(ping: Option<u64>) -> String {
+    ping.map(|value| format!("{value}ms"))
+        .unwrap_or_else(|| "-".to_string())
 }
 
 #[derive(Debug, Clone)]
-struct UiRow {
-    profile: Profile,
-    server: Server,
-    endpoint: Endpoint,
-}
-
-fn load_rows(store: &Store) -> Vec<UiRow> {
-    let Ok(profiles) = store.load_profiles() else {
-        return Vec::new();
-    };
-    profiles
-        .into_iter()
-        .flat_map(|(profile, _profile_path)| {
-            profile.servers.clone().into_iter().flat_map(move |server| {
-                let profile = profile.clone();
-                server
-                    .endpoints
-                    .clone()
-                    .into_iter()
-                    .map(move |endpoint| UiRow {
-                        profile: profile.clone(),
-                        server: server.clone(),
-                        endpoint,
-                    })
-            })
-        })
-        .collect()
+struct Candidate {
+    resolved: ResolvedEndpoint,
 }

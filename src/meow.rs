@@ -22,6 +22,7 @@ use tracing_subscriber::prelude::*;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum RuntimeOwner {
+    Cli,
     Tui,
     Daemon,
 }
@@ -87,6 +88,11 @@ pub fn generate_config(profile: &Profile, endpoint: &Endpoint) -> String {
         .as_ref()
         .map(|value| format!("    client-fingerprint: {value}\n"))
         .unwrap_or_default();
+    let flow = if vless.flow.is_empty() {
+        String::new()
+    } else {
+        format!("    flow: {}\n", vless.flow)
+    };
 
     format!(
         r#"mixed-port: {mixed_port}
@@ -100,8 +106,7 @@ proxies:
     uuid: {uuid}
     network: {network}
     tls: true
-    flow: xtls-rprx-vision
-    servername: {servername}
+{flow}    servername: {servername}
     skip-cert-verify: {skip_cert_verify}
 {fingerprint}    udp: {udp}
 
@@ -122,6 +127,7 @@ rules:
         port = vless.port,
         uuid = vless.uuid,
         network = vless.network,
+        flow = flow,
         servername = vless.servername,
         skip_cert_verify = vless.skip_cert_verify,
         fingerprint = fingerprint,
@@ -355,7 +361,7 @@ mod tests {
     use crate::profile::Profile;
 
     #[test]
-    fn generated_meow_config_uses_vless_vision_no_reality() {
+    fn generated_meow_config_uses_tls_without_vision_by_default() {
         let profile = Profile::new(
             "blue-node".to_string(),
             "203.0.113.10".to_string(),
@@ -368,7 +374,7 @@ mod tests {
         .unwrap();
         let endpoint = &profile.servers[0].endpoints[0];
         let yaml = generate_config(&profile, endpoint);
-        assert!(yaml.contains("flow: xtls-rprx-vision"));
+        assert!(!yaml.contains("flow: xtls-rprx-vision"));
         assert!(yaml.contains("tls: true"));
         assert!(yaml.contains("skip-cert-verify: true"));
         assert!(!yaml.contains("reality-opts"));

@@ -1,5 +1,4 @@
-use crate::cli::DiagnoseArgs;
-use crate::daemon::{self, DaemonRequest};
+use crate::cli::CheckArgs;
 use crate::{meow, profile::Store, remote::SshTarget};
 use anyhow::Result;
 use reqwest::{Client, Proxy};
@@ -63,7 +62,7 @@ pub struct HttpCheck {
     pub message: String,
 }
 
-pub async fn run(args: DiagnoseArgs) -> Result<()> {
+pub async fn run(args: CheckArgs) -> Result<()> {
     let mut progress = Progress::new(true);
     let report = build_report_with_progress(args, &mut progress).await;
     print_conclusion(&report);
@@ -74,12 +73,12 @@ pub async fn run(args: DiagnoseArgs) -> Result<()> {
     Ok(())
 }
 
-pub async fn build_report(args: DiagnoseArgs) -> DiagnoseReport {
+pub async fn build_report(args: CheckArgs) -> DiagnoseReport {
     let mut progress = Progress::new(false);
     build_report_with_progress(args, &mut progress).await
 }
 
-async fn build_report_with_progress(args: DiagnoseArgs, progress: &mut Progress) -> DiagnoseReport {
+async fn build_report_with_progress(args: CheckArgs, progress: &mut Progress) -> DiagnoseReport {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     let timeout = Duration::from_secs(args.timeout);
@@ -179,40 +178,46 @@ async fn build_report_with_progress(args: DiagnoseArgs, progress: &mut Progress)
     progress.finish_check("Generated config", &report.checks.generated_config);
 
     progress.start("local runtime");
-    let daemon_status = daemon::request(&store, DaemonRequest::Status).await.ok();
     let mut active_read_failed = false;
-    let active = daemon_status
-        .as_ref()
-        .and_then(|response| response.status.active.clone())
-        .or_else(|| match meow::read_active(&store.runtime_dir()) {
-            Ok(active) => active,
-            Err(err) => {
-                report.checks.local_runtime = failed(err.to_string());
-                report.errors.push(err.to_string());
-                active_read_failed = true;
-                None
-            }
-        });
+    let active = match meow::read_active(&store.runtime_dir()) {
+        Ok(active) => active,
+        Err(err) => {
+            report.checks.local_runtime = failed(err.to_string());
+            report.errors.push(err.to_string());
+            active_read_failed = true;
+            None
+        }
+    };
     if let Some(active) = &active {
-        let url = format!("http://{}/version", active.api_addr);
-        match Client::builder().timeout(timeout).build() {
-            Ok(client) => match client.get(url).send().await {
-                Ok(res) if res.status().is_success() => {
-                    report.checks.local_runtime = ok("meow API reachable");
-                }
-                Ok(res) => {
-                    let msg = format!("meow API returned HTTP {}", res.status());
-                    report.checks.local_runtime = failed(msg.clone());
-                    report.errors.push(msg);
-                }
+        if active.profile_id != resolved.profile.id
+            || active.server_id != resolved.server.id
+            || active.endpoint_id != resolved.endpoint.id
+        {
+            let msg = "active runtime does not match selected profile";
+            report.checks.local_runtime = failed(msg);
+            report.errors.push(msg.to_string());
+        } else {
+            let url = format!("http://{}/version", active.api_addr);
+            match Client::builder().timeout(timeout).build() {
+                Ok(client) => match client.get(url).send().await {
+                    Ok(res) if res.status().is_success() => {
+                        report.checks.local_runtime = ok("meow API reachable");
+                    }
+                    Ok(res) => {
+                        let msg = format!("meow API returned HTTP {}", res.status());
+                        report.checks.local_runtime = failed(msg.clone());
+                        report.errors.push(msg);
+                    }
+                    Err(err) => {
+                        report.checks.local_runtime =
+                            failed(format!("meow API unreachable: {err}"));
+                        report.errors.push(err.to_string());
+                    }
+                },
                 Err(err) => {
-                    report.checks.local_runtime = failed(format!("meow API unreachable: {err}"));
+                    report.checks.local_runtime = failed(err.to_string());
                     report.errors.push(err.to_string());
                 }
-            },
-            Err(err) => {
-                report.checks.local_runtime = failed(err.to_string());
-                report.errors.push(err.to_string());
             }
         }
     } else if !active_read_failed {

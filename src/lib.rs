@@ -1,5 +1,4 @@
 pub mod cli;
-pub mod daemon;
 pub mod diagnose;
 pub mod meow;
 pub mod ops;

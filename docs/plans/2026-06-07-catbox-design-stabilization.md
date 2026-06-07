@@ -8,7 +8,7 @@
 **Key References:**
 - `docs/requirements.md`
 - `docs/design-assessment.md`
-- `docs/specs/diagnose.md`
+- `docs/specs/check.md`
 - `docs/specs/interactive-ui.md`
 - `docs/specs/local-runtime.md`
 - `docs/specs/future-meow-rs-reality.md`
@@ -27,7 +27,7 @@
 
 ## Task 1: Specify Xray-core VLESS MVP
 
-**Objective:** Make the chosen Xray-core + VLESS TLS with XTLS Vision server strategy implementation-ready.
+**Objective:** Make the chosen Xray-core + VLESS TLS server strategy implementation-ready.
 
 **Files:**
 - Modify: `docs/design-assessment.md`
@@ -37,14 +37,14 @@
 **Context Notes:**
 - `meow-rs` currently supports VLESS outbound/client only.
 - MVP remote server provisioning uses Xray-core.
-- MVP protocol is VLESS over TLS with XTLS Vision.
+- MVP protocol is VLESS over TLS without Vision by default.
 - `meow-rs` supports the MVP client config because it does not require `reality-opts`.
 
 **Steps:**
 1. Define Xray-core install and update flow.
 2. Define generated Xray VLESS TLS inbound config.
-3. Define generated `meow-rs` VLESS Vision outbound config.
-4. Define how the UI and `diagnose` detect `not initialized`, `stopped`, `failed`, and `running`.
+3. Define generated `meow-rs` VLESS outbound config.
+4. Define how the UI and `check` detect `not initialized`, `stopped`, `failed`, and `running`.
 
 **Verification:**
 - Confirm that `docs/specs/xray-vless-mvp.md` contains concrete templates and status probes.
@@ -97,11 +97,11 @@
 1. Choose whether v1 uses one catbox-owned process or a service.
 2. Define generated config paths under `~/.catbox/generated/<id>/client.yaml`.
 3. Define port allocation and conflict behavior.
-4. Define connect, disconnect, and status checks.
+4. Define foreground start behavior and status checks.
 5. Define how API secret and `external-controller` are generated.
 
 **Verification:**
-- `connect` and `disconnect` have deterministic process/service behavior.
+- The `start` command has deterministic foreground runtime behavior.
 - The plan explains how to recover from stale PID files or a crashed local runtime.
 
 **Done When:**
@@ -117,7 +117,7 @@
 
 **Context Notes:**
 - The CLI should feel like SSH.
-- The TUI should support manual SSH checks and operations.
+- Guided commands should support manual SSH checks and operations.
 
 **Steps:**
 1. Decide OpenSSH shell-out vs Rust SSH library.
@@ -128,12 +128,12 @@
 
 **Verification:**
 - A failed setup can be retried without overwriting unrelated files.
-- The TUI can show every remote command and stream output.
+- Guided setup can show every remote command and stream output.
 
 **Done When:**
 - `setup <ip>` has a deterministic remote command sequence.
 
-## Task 5: Define Interactive UI Operation Model
+## Task 5: Define Interactive Selector Operation Model
 
 **Objective:** Make `catbox` without arguments the primary product experience while keeping a small scriptable command surface.
 
@@ -142,11 +142,11 @@
 - Modify: `docs/requirements.md`
 
 **Context Notes:**
-- The UI priority is status visibility, fast connect/disconnect, diagnose, and manual SSH operations.
-- External commands are limited to `setup`, `connect`, `disconnect`, and `diagnose`.
+- The guided CLI priority is status visibility, fast start, check, export, and manual SSH operations.
+- External commands are limited to `setup`, `list`, `start`, `check`, `export`, and `uninstall`.
 
 **Steps:**
-1. Define operation result models for setup, connect, disconnect, diagnose, edit, export, refresh, SSH, and logs.
+1. Define operation result models for setup, start, check, edit, export, refresh, SSH, and logs.
 2. Define UI screens and keyboard actions.
 3. Define how long-running operations report progress and errors.
 4. Define which operations need confirmation.
@@ -155,24 +155,24 @@
 
 **Verification:**
 - Every UI action maps to an internal operation that can be tested without rendering.
-- The only external commands are `setup`, `connect`, `disconnect`, and `diagnose`.
+- The only external commands are `setup`, `list`, `start`, `check`, `export`, and `uninstall`.
 
 **Done When:**
-- Rust implementation can be split into core command modules and a TUI layer cleanly.
+- Rust implementation can be split into core command modules and a selector layer cleanly.
 
-## Task 6: Define Diagnose Contract
+## Task 6: Define Check Contract
 
-**Objective:** Make `catbox diagnose` the primary user-facing diagnostic and automated verification command.
+**Objective:** Make `catbox check` the primary user-facing diagnostic and automated verification command.
 
 **Files:**
-- Modify: `docs/specs/diagnose.md`
+- Modify: `docs/specs/check.md`
 - Modify: `docs/requirements.md`
 - Modify: `docs/design-assessment.md`
 
 **Context Notes:**
-- Diagnose should prove that the current or selected route can reach the public internet.
-- Diagnose should check egress IP quality and Google connectivity.
-- Tests should prefer invoking `catbox diagnose` over duplicating internal checks.
+- Check should prove that the current or selected route can reach the public internet.
+- Check should verify egress IP quality and Google connectivity.
+- Tests should prefer invoking `catbox check` over duplicating internal checks.
 
 **Steps:**
 1. Define check phases: profile, generated configs, local runtime, remote Xray, egress IP, Google connectivity.
@@ -180,13 +180,13 @@
 3. Define default IP-check endpoints and fallback order.
 4. Define what `ip_qualified` means.
 5. Define JSON schema, human output, and exit-code policy.
-6. Define which test suites call diagnose and what they assert.
+6. Define which test suites call check and what they assert.
 
 **Verification:**
-- `docs/specs/diagnose.md` has enough detail to implement line-oriented output and test assertions.
+- `docs/specs/check.md` has enough detail to implement line-oriented output and test assertions.
 
 **Done When:**
-- Automated e2e tests can use `catbox diagnose` as their main success gate.
+- Automated e2e tests can use `catbox check` as their main success gate.
 
 ## Next Step
 

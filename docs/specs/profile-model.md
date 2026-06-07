@@ -2,7 +2,7 @@
 
 ## Goal
 
-Define a local profile model that supports multiple servers and multiple protocol endpoints while keeping the MVP implementation focused on Xray-core + VLESS over TLS with XTLS Vision.
+Define a local profile model that supports multiple servers and multiple protocol endpoints while keeping the MVP implementation focused on Xray-core + VLESS over TLS.
 
 ## Storage
 
@@ -47,7 +47,7 @@ Server:
 Endpoint:
 
 - Connectable protocol configuration.
-- VLESS TLS with XTLS Vision for MVP.
+- VLESS TLS for MVP.
 - Future endpoint protocols may include Trojan, Shadowsocks, VMess, or other Xray/meow-compatible protocols.
 
 Runtime:
@@ -109,7 +109,7 @@ tls = true
 servername = "203.0.113.10"
 skip_cert_verify = true
 udp = true
-flow = "xtls-rprx-vision"
+flow = ""
 client_fingerprint = "chrome"
 
 [servers.endpoints.vless.tls]
