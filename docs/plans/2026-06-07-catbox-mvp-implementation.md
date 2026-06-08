@@ -171,7 +171,7 @@
 
 **Done When:**
 - Target-less commands open the selector.
-- `catbox` without a subcommand prints help.
+- `catbox` without a subcommand opens the profile dashboard.
 
 ## Task 9: E2E Test Harness
 

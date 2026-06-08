@@ -6,9 +6,29 @@ use crate::profile::{
 use crate::remote::{RemoteInstaller, SshTarget, staging_dir};
 use crate::{diagnose, ui, xray};
 use anyhow::{Context, Result, bail};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
+
+pub async fn interactive() -> Result<()> {
+    let store = Store::open_default()?;
+    match ui::profile_dashboard(&store).await? {
+        ui::ProfileAction::Start(selector) => {
+            start(SelectorArgs {
+                selector: Some(selector),
+            })
+            .await
+        }
+        ui::ProfileAction::Uninstall(selector) => {
+            uninstall(UninstallArgs {
+                target: Some(selector),
+            })
+            .await
+        }
+        ui::ProfileAction::Quit => Ok(()),
+    }
+}
 
 pub async fn setup(args: SetupArgs) -> Result<()> {
     let store = Store::open_default()?;
@@ -139,99 +159,41 @@ pub async fn setup(args: SetupArgs) -> Result<()> {
 
 pub async fn list() -> Result<()> {
     let store = Store::open_default()?;
-    if io::stdout().is_terminal() {
-        return ui::list_profiles(&store).await;
-    }
-
     let profiles = store.load_profiles()?;
     if profiles.is_empty() {
         println!("no profiles found under {}", store.profiles_dir().display());
         return Ok(());
     }
 
-    println!("checking saved profiles...");
     let mut rows = Vec::new();
-    for (mut profile, _path) in profiles {
-        for idx in 0..profile.servers.len() {
-            let endpoint = profile.servers[idx].endpoints.first().cloned();
-            let ping_ms = match endpoint {
-                Some(endpoint) => {
-                    tcp_ping_ms(&profile.servers[idx].host, endpoint.vless.port).await
-                }
-                None => None,
-            };
-
-            let target = SshTarget {
-                user: profile.servers[idx].ssh_user.clone(),
-                host: profile.servers[idx].host.clone(),
-                port: profile.servers[idx].ssh_port,
-            };
-            match RemoteInstaller::new(target).deployment_status() {
-                Ok(deployment)
-                    if deployment.usable()
-                        && deployment.matches_profile(&profile, &profile.servers[idx]) =>
-                {
-                    profile.servers[idx].status.install = "installed".to_string();
-                    profile.servers[idx].status.service = "running".to_string();
-                }
-                Ok(deployment)
-                    if deployment.exists()
-                        && deployment.matches_profile(&profile, &profile.servers[idx]) =>
-                {
-                    profile.servers[idx].status.install = "installed".to_string();
-                    profile.servers[idx].status.service = if deployment.service_active {
-                        "running".to_string()
-                    } else {
-                        "stopped".to_string()
-                    };
-                }
-                Ok(deployment) if deployment.exists() => {
-                    profile.servers[idx].status.install = "not-initialized".to_string();
-                    profile.servers[idx].status.service = "mismatch".to_string();
-                }
-                Ok(_) => {
-                    profile.servers[idx].status.install = "not-initialized".to_string();
-                    profile.servers[idx].status.service = "stopped".to_string();
-                }
-                Err(_) => {
-                    profile.servers[idx].status.install = "unknown".to_string();
-                    profile.servers[idx].status.service = "unknown".to_string();
-                }
-            }
-            profile.servers[idx].status.ping_ms = ping_ms;
-            profile.servers[idx].status.last_checked_at = now_rfc3339()?;
-
+    for (profile, _path) in profiles {
+        for server in &profile.servers {
+            let endpoint = server.endpoints.first();
             rows.push(ListRow {
                 name: profile.name.clone(),
                 id: short_id(&profile.id),
-                host: profile.servers[idx].host.clone(),
-                remote: profile.servers[idx].status.install.clone(),
-                service: profile.servers[idx].status.service.clone(),
-                ping_ms,
+                host: server.host.clone(),
+                endpoint: endpoint
+                    .map(|endpoint| endpoint.name.clone())
+                    .unwrap_or_else(|| "-".to_string()),
+                port: endpoint
+                    .map(|endpoint| endpoint.vless.port.to_string())
+                    .unwrap_or_else(|| "-".to_string()),
             });
         }
-        let _ = store.save_profile(&mut profile);
     }
 
     rows.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.host.cmp(&b.host)));
-    println!();
     println!(
-        "{:<24} {:<8} {:<18} {:<16} {:<10} {:<8}",
-        "NAME", "ID", "HOST", "REMOTE", "SERVICE", "PING"
+        "{:<24} {:<8} {:<18} {:<16} {:<6}",
+        "NAME", "ID", "HOST", "ENDPOINT", "PORT"
     );
     for row in &rows {
         println!(
-            "{:<24} {:<8} {:<18} {:<16} {:<10} {:<8}",
-            row.name,
-            row.id,
-            row.host,
-            row.remote,
-            row.service,
-            format_ping(row.ping_ms)
+            "{:<24} {:<8} {:<18} {:<16} {:<6}",
+            row.name, row.id, row.host, row.endpoint, row.port
         );
     }
-    println!();
-    println!("{} profiles", rows.len());
     Ok(())
 }
 
@@ -327,17 +289,20 @@ pub async fn export(args: ExportArgs) -> Result<()> {
 
 pub async fn uninstall(args: UninstallArgs) -> Result<()> {
     let store = Store::open_default()?;
-    let (target, profile_path, display_name) = match args.target {
+    let (target, local_profile, display_name) = match args.target {
         Some(target) => match store.resolve_endpoint(Some(&target)) {
-            Ok(resolved) => (
-                SshTarget {
-                    user: resolved.server.ssh_user,
-                    host: resolved.server.host,
+            Ok(resolved) => {
+                let target = SshTarget {
+                    user: resolved.server.ssh_user.clone(),
+                    host: resolved.server.host.clone(),
                     port: resolved.server.ssh_port,
-                },
-                Some(resolved.profile_path),
-                resolved.profile.name,
-            ),
+                };
+                let local_profile = LocalProfileCleanup {
+                    profile: resolved.profile.clone(),
+                    path: resolved.profile_path.clone(),
+                };
+                (target, Some(local_profile), resolved.profile.name)
+            }
             Err(_) => {
                 let target = SshTarget::parse(&target)?;
                 let display_name = target.destination();
@@ -352,7 +317,10 @@ pub async fn uninstall(args: UninstallArgs) -> Result<()> {
                     host: resolved.server.host,
                     port: resolved.server.ssh_port,
                 },
-                Some(resolved.profile_path),
+                Some(LocalProfileCleanup {
+                    profile: resolved.profile.clone(),
+                    path: resolved.profile_path,
+                }),
                 resolved.profile.name,
             )
         }
@@ -379,8 +347,13 @@ pub async fn uninstall(args: UninstallArgs) -> Result<()> {
         .uninstall()
         .context("uninstall remote catbox deployment")?;
     step_done("remote catbox deployment removed");
-    if let Some(path) = profile_path {
-        println!("local profile preserved: {}", path.display());
+    if let Some(local_profile) = local_profile {
+        step_start("removing local profile");
+        store.delete_profile(&local_profile.profile, &local_profile.path)?;
+        step_done(format!(
+            "local profile removed: {}",
+            local_profile.path.display()
+        ));
     }
     Ok(())
 }
@@ -440,11 +413,6 @@ async fn tcp_ping_ms(host: &str, port: u16) -> Option<u64> {
     }
 }
 
-fn format_ping(ping: Option<u64>) -> String {
-    ping.map(|value| format!("{value}ms"))
-        .unwrap_or_else(|| "-".to_string())
-}
-
 fn sanitize_file_stem(value: &str) -> String {
     let stem = value
         .chars()
@@ -493,7 +461,12 @@ struct ListRow {
     name: String,
     id: String,
     host: String,
-    remote: String,
-    service: String,
-    ping_ms: Option<u64>,
+    endpoint: String,
+    port: String,
+}
+
+#[derive(Debug)]
+struct LocalProfileCleanup {
+    profile: Profile,
+    path: PathBuf,
 }

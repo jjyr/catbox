@@ -12,7 +12,7 @@ pub struct Cli {
 pub enum Commands {
     /// Provision a remote Xray server and save a local profile.
     Setup(SetupArgs),
-    /// List saved catbox profiles and basic status.
+    /// List saved catbox profiles without network checks.
     List,
     /// Start the embedded meow-rs runtime in the foreground.
     Start(SelectorArgs),

@@ -21,9 +21,16 @@ use std::time::Instant;
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
 
-pub async fn list_profiles(store: &Store) -> Result<()> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileAction {
+    Start(String),
+    Uninstall(String),
+    Quit,
+}
+
+pub async fn profile_dashboard(store: &Store) -> Result<ProfileAction> {
     if !io::stdout().is_terminal() {
-        bail!("profile list TUI requires a terminal");
+        bail!("profile dashboard requires a terminal");
     }
 
     let mut profiles = store
@@ -33,7 +40,7 @@ pub async fn list_profiles(store: &Store) -> Result<()> {
         .collect::<Vec<_>>();
     if profiles.is_empty() {
         println!("no profiles found under {}", store.profiles_dir().display());
-        return Ok(());
+        return Ok(ProfileAction::Quit);
     }
     let mut rows = build_profile_rows(&profiles);
 
@@ -57,7 +64,7 @@ async fn run_profile_list_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     profiles: &mut [Profile],
     rows: &mut [ProfileListRow],
-) -> Result<()> {
+) -> Result<ProfileAction> {
     let (tx, mut rx) = mpsc::channel(128);
     let mut selected = 0usize;
     let mut generation = 1u64;
@@ -102,8 +109,10 @@ async fn run_profile_list_loop(
             let table = render_profile_table(rows, selected);
             frame.render_widget(table, chunks[1]);
 
-            let footer = Paragraph::new("↑/↓ select    r refresh    q/Esc quit")
-                .block(Block::default().borders(Borders::ALL));
+            let footer = Paragraph::new(
+                "↑/↓ select    Enter start    u uninstall    r refresh    q/Esc quit",
+            )
+            .block(Block::default().borders(Borders::ALL));
             frame.render_widget(footer, chunks[2]);
         })?;
 
@@ -125,7 +134,11 @@ async fn run_profile_list_loop(
                 reset_profile_rows(rows);
                 pending = spawn_list_probes(rows, generation, tx.clone());
             }
-            KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
+            KeyCode::Enter => return Ok(ProfileAction::Start(rows[selected].selector.clone())),
+            KeyCode::Char('u') => {
+                return Ok(ProfileAction::Uninstall(rows[selected].selector.clone()));
+            }
+            KeyCode::Esc | KeyCode::Char('q') => return Ok(ProfileAction::Quit),
             _ => {}
         }
     }
@@ -368,6 +381,9 @@ fn build_profile_rows(profiles: &[Profile]) -> Vec<ProfileListRow> {
                 server_id: server.id.clone(),
                 name: profile.name.clone(),
                 short_id: short_id(&profile.id),
+                selector: endpoint
+                    .map(|endpoint| endpoint.id.clone())
+                    .unwrap_or_else(|| server.id.clone()),
                 host: server.host.clone(),
                 host_key: HostKey {
                     user: server.ssh_user.clone(),
@@ -557,6 +573,7 @@ struct ProfileListRow {
     server_id: String,
     name: String,
     short_id: String,
+    selector: String,
     host: String,
     host_key: HostKey,
     ping_key: Option<PingKey>,

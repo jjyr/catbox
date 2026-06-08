@@ -1,7 +1,7 @@
 use anyhow::Result;
 use catbox::cli::{Cli, Commands};
 use catbox::ops;
-use clap::{CommandFactory, Parser};
+use clap::Parser;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -14,10 +14,6 @@ async fn main() -> Result<()> {
         Some(Commands::Check(args)) => ops::check(args).await,
         Some(Commands::Export(args)) => ops::export(args).await,
         Some(Commands::Uninstall(args)) => ops::uninstall(args).await,
-        None => {
-            Cli::command().print_help()?;
-            println!();
-            Ok(())
-        }
+        None => ops::interactive().await,
     }
 }

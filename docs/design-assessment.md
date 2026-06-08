@@ -4,7 +4,7 @@
 
 The MVP direction is now concrete: catbox is a guided Rust CLI for provisioning Xray-core VLESS over TLS servers and running a local embedded `meow-rs` client.
 
-`catbox` without a subcommand prints help. Commands that need a profile target open a small interactive selector when the target is omitted.
+`catbox` without a subcommand opens the interactive profile dashboard. Commands that need a profile target open a small interactive selector when the target is omitted.
 
 ## What Is Clear
 
@@ -45,6 +45,8 @@ catbox uninstall [name-or-ip]
 
 When `start`, `check`, `export`, or `uninstall` are missing a selector, catbox opens an interactive selector. The selector lists name, host IP, and the last cached ping latency, sorted alphabetically by name.
 
+`catbox list` is a fast local-only list and does not run ping or SSH status checks.
+
 ## Runtime Model
 
 Decision:
@@ -62,7 +64,15 @@ Rationale:
 
 ## Status Semantics
 
-`catbox list` shows:
+`catbox list` shows local profile data only:
+
+- `name`
+- `id`
+- `host`
+- `endpoint`
+- `port`
+
+The profile dashboard opened by `catbox` shows live status:
 
 - `name`
 - `id`
@@ -71,9 +81,9 @@ Rationale:
 - `service`
 - `ping`
 
-The ping value is a TCP connect latency to the configured VLESS port. It is cached in the local profile and reused by the interactive selector.
+The ping value is a TCP connect latency to the configured VLESS port. It is cached in the local profile and reused by selectors.
 
-In an interactive terminal, `catbox list` renders a TUI table immediately and refreshes cells asynchronously. Ping starts as `ping...`, remote/service start as `checking...`, and rows update as TCP and SSH marker probes finish. Remote marker probes are grouped by SSH target to avoid repeated checks for multiple local profiles pointing at the same host.
+The dashboard renders immediately and refreshes cells asynchronously. Ping starts as `ping...`, remote/service start as `checking...`, and rows update as TCP and SSH marker probes finish. Remote marker probes are grouped by SSH target to avoid repeated checks for multiple local profiles pointing at the same host.
 
 ## Export Contract
 

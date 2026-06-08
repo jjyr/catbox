@@ -2,9 +2,9 @@
 
 ## Goal
 
-Make commands guided when the user omits a target selector, without making `catbox` itself open a full-screen application by default.
+Make commands guided when the user omits a target selector, and make `catbox` itself a full-screen profile dashboard.
 
-Running `catbox` without a command prints help.
+Running `catbox` without a command opens the profile dashboard.
 
 ## External Command Boundary
 
@@ -19,6 +19,24 @@ catbox check [name-or-ip]
 catbox export [name-or-ip]
 catbox uninstall [name-or-ip]
 ```
+
+## Dashboard Trigger
+
+`catbox` opens the profile dashboard.
+
+Dashboard controls:
+
+```text
+↑/↓ select    Enter start    u uninstall    r refresh    Esc/q quit
+```
+
+Dashboard behavior:
+
+- Render local rows immediately.
+- Show `ping...` and `checking...` while probes are pending.
+- Update ping and remote/service cells as async probes finish.
+- Exit the dashboard before running `start` or `uninstall`, so foreground runtime and uninstall output use the normal terminal.
+- Group remote marker probes by SSH target.
 
 ## Selector Trigger
 
@@ -41,7 +59,7 @@ Minimum columns:
 - `host IP`
 - `ping`
 
-`ping` is the latest locally cached latency, refreshed by `catbox list`.
+`ping` is the latest locally cached latency, refreshed by the profile dashboard.
 
 Controls:
 
@@ -79,7 +97,7 @@ Controls:
 
 - Resolves or selects a profile endpoint, or accepts an explicit SSH target.
 - Removes only catbox-managed remote paths.
-- Preserves local profiles by default.
+- Deletes the local profile file and generated configs after remote uninstall succeeds when the target resolves to a local profile.
 
 ## Testability
 

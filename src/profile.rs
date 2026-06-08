@@ -198,6 +198,19 @@ impl Store {
         Ok(path)
     }
 
+    pub fn delete_profile(&self, profile: &Profile, profile_path: &Path) -> Result<()> {
+        if profile_path.exists() {
+            fs::remove_file(profile_path)
+                .with_context(|| format!("remove profile {}", profile_path.display()))?;
+        }
+        let generated = self.generated_dir().join(&profile.id);
+        if generated.exists() {
+            fs::remove_dir_all(&generated)
+                .with_context(|| format!("remove generated configs {}", generated.display()))?;
+        }
+        Ok(())
+    }
+
     pub fn generated_profile_dir(&self, profile: &Profile, server: &Server) -> PathBuf {
         self.generated_dir().join(&profile.id).join(&server.id)
     }

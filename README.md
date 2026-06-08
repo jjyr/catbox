@@ -2,7 +2,7 @@
 
 catbox is a Rust CLI for guided proxy profile and remote setup management.
 
-Running without a command prints help:
+Running without a command opens the interactive profile dashboard:
 
 ```sh
 catbox
@@ -18,6 +18,8 @@ catbox check [name-or-ip]
 catbox export [name-or-ip]
 catbox uninstall [name-or-ip]
 ```
+
+`catbox list` is intentionally a fast local-only list. It does not ping hosts or check remote service state.
 
 The project depends on `meow-rs` at `/Users/jjy/Workspace/meow-rs` for local proxy runtime behavior.
 Remote server provisioning uses [XTLS/Xray-core](https://github.com/XTLS/Xray-core).

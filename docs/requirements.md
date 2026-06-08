@@ -8,7 +8,7 @@ The product should make routine proxy operations simple while preserving enough 
 
 catbox should support multiple servers and multiple proxy protocols in its model. The MVP implementation only needs one remote server implementation and one protocol family: Xray-core with VLESS over TLS.
 
-Running `catbox` without a command prints help. Commands that need a profile selector open an interactive terminal selector when the selector is omitted.
+Running `catbox` without a command opens the interactive profile dashboard. Commands that need a profile selector open an interactive terminal selector when the selector is omitted.
 
 ## Primary Dependency
 
@@ -47,7 +47,8 @@ Remote server requirement:
 
 The CLI should be usable without memorizing IDs:
 
-- `catbox list` shows saved profiles, host, remote/service state, and last ping latency.
+- `catbox` opens an interactive profile dashboard with live ping and remote marker refresh.
+- `catbox list` prints a fast local-only profile list and does not run ping or SSH status checks.
 - `catbox start`, `catbox check`, `catbox export`, and `catbox uninstall` open an interactive selector when no target is provided.
 - The selector lists name, host IP, and last ping latency in alphabetical order by name.
 - `catbox start` keeps the embedded runtime in the foreground and stops on Ctrl-C.
@@ -88,19 +89,36 @@ Required setup wizard inputs:
 
 ### `catbox list`
 
-List saved catbox profiles and basic status.
+List saved catbox profiles without network checks.
+
+Expected behavior:
+
+- Read profiles from `~/.catbox/profiles`.
+- Sort rows by profile name.
+- Show `name`, `id`, `host`, `endpoint`, and `port`.
+- Do not run TCP ping checks.
+- Do not run SSH marker or service status checks.
+- Return immediately from local profile data so scripting and quick inspection stay fast.
+
+### `catbox`
+
+Open the interactive profile dashboard.
 
 Expected behavior:
 
 - Read profiles from `~/.catbox/profiles`.
 - Sort rows by profile name.
 - Show `name`, `id`, `host`, `remote`, `service`, and `ping`.
-- In an interactive terminal, open a TUI table immediately with `ping...` and `checking...` placeholders, then update rows as probes finish.
-- Refresh the ping latency using a TCP connect probe to the configured VLESS port.
+- Render immediately with `ping...` and `checking...` placeholders, then update rows as probes finish.
+- Refresh ping latency using a TCP connect probe to the configured VLESS port.
 - Verify the remote catbox marker over SSH before reporting `installed/running`; if a catbox deployment exists on the host but belongs to a different local profile, show `not-initialized` with service `mismatch`.
 - Group remote status probes by SSH target so multiple profiles on the same host share one marker check.
-- Bound list-time SSH checks with batch mode and a short connect timeout so one slow host does not block the whole TUI.
-- Store the latest ping latency in the local profile for later interactive selection.
+- Bound dashboard SSH checks with batch mode and a short connect timeout so one slow host does not block the whole TUI.
+- `Enter` exits the dashboard and starts the selected profile.
+- `u` exits the dashboard and uninstalls the selected profile.
+- `r` refreshes dashboard checks.
+- `q` or `Esc` exits the dashboard.
+- Store the latest ping and remote status in the local profile cache as dashboard probes finish.
 
 ### `catbox start [name-or-ip]`
 
@@ -139,7 +157,7 @@ Expected behavior:
 - Resolve the target from a local profile selector, open the interactive selector, or parse an explicit SSH target.
 - Stop and disable `catbox-xray`.
 - Remove the catbox-managed remote service file, Xray release directory, marker file, and Xray config/cert directory.
-- Preserve local profiles by default.
+- When the target resolves to a local profile, delete the local profile file and generated configs after remote uninstall succeeds.
 - If no remote catbox deployment exists, skip cleanly.
 
 ### `catbox check [name-or-ip]`
