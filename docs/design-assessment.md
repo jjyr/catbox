@@ -73,6 +73,8 @@ Rationale:
 
 The ping value is a TCP connect latency to the configured VLESS port. It is cached in the local profile and reused by the interactive selector.
 
+In an interactive terminal, `catbox list` renders a TUI table immediately and refreshes cells asynchronously. Ping starts as `ping...`, remote/service start as `checking...`, and rows update as TCP and SSH marker probes finish. Remote marker probes are grouped by SSH target to avoid repeated checks for multiple local profiles pointing at the same host.
+
 ## Export Contract
 
 Decision:

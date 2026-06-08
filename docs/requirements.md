@@ -95,8 +95,11 @@ Expected behavior:
 - Read profiles from `~/.catbox/profiles`.
 - Sort rows by profile name.
 - Show `name`, `id`, `host`, `remote`, `service`, and `ping`.
+- In an interactive terminal, open a TUI table immediately with `ping...` and `checking...` placeholders, then update rows as probes finish.
 - Refresh the ping latency using a TCP connect probe to the configured VLESS port.
 - Verify the remote catbox marker over SSH before reporting `installed/running`; if a catbox deployment exists on the host but belongs to a different local profile, show `not-initialized` with service `mismatch`.
+- Group remote status probes by SSH target so multiple profiles on the same host share one marker check.
+- Bound list-time SSH checks with batch mode and a short connect timeout so one slow host does not block the whole TUI.
 - Store the latest ping latency in the local profile for later interactive selection.
 
 ### `catbox start [name-or-ip]`

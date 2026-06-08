@@ -6,7 +6,7 @@ use crate::profile::{
 use crate::remote::{RemoteInstaller, SshTarget, staging_dir};
 use crate::{diagnose, ui, xray};
 use anyhow::{Context, Result, bail};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
@@ -139,6 +139,10 @@ pub async fn setup(args: SetupArgs) -> Result<()> {
 
 pub async fn list() -> Result<()> {
     let store = Store::open_default()?;
+    if io::stdout().is_terminal() {
+        return ui::list_profiles(&store).await;
+    }
+
     let profiles = store.load_profiles()?;
     if profiles.is_empty() {
         println!("no profiles found under {}", store.profiles_dir().display());

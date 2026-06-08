@@ -91,9 +91,21 @@ impl RemoteInstaller {
     }
 
     pub fn deployment_status(&self) -> Result<RemoteDeploymentStatus> {
-        let marker = self.remote_test("test -f /opt/catbox/state/server.json")?;
+        self.deployment_status_with_ssh_options(&[])
+    }
+
+    pub fn deployment_status_quick(&self) -> Result<RemoteDeploymentStatus> {
+        self.deployment_status_with_ssh_options(&["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"])
+    }
+
+    fn deployment_status_with_ssh_options(
+        &self,
+        ssh_options: &[&str],
+    ) -> Result<RemoteDeploymentStatus> {
+        let marker =
+            self.remote_test_with_options("test -f /opt/catbox/state/server.json", ssh_options)?;
         let marker_json = if marker {
-            Some(self.ssh_output("cat /opt/catbox/state/server.json")?)
+            Some(self.ssh_output_with_options("cat /opt/catbox/state/server.json", ssh_options)?)
         } else {
             None
         };
@@ -112,10 +124,17 @@ impl RemoteInstaller {
             .map(ToString::to_string);
         Ok(RemoteDeploymentStatus {
             marker,
-            xray_binary: self.remote_test("test -x /opt/catbox/xray/current/xray")?,
-            service_active: self.remote_test("systemctl is-active --quiet catbox-xray")?,
-            any_catbox_path: self.remote_test(
+            xray_binary: self.remote_test_with_options(
+                "test -x /opt/catbox/xray/current/xray",
+                ssh_options,
+            )?,
+            service_active: self.remote_test_with_options(
+                "systemctl is-active --quiet catbox-xray",
+                ssh_options,
+            )?,
+            any_catbox_path: self.remote_test_with_options(
                 "test -e /opt/catbox/xray -o -e /opt/catbox/state -o -e /usr/local/etc/catbox-xray -o -e /etc/systemd/system/catbox-xray.service",
+                ssh_options,
             )?,
             marker_profile_id,
             marker_server_id,
@@ -326,8 +345,11 @@ rm -rf /opt/catbox/xray /opt/catbox/state /usr/local/etc/catbox-xray
         )
     }
 
-    fn remote_test(&self, command: &str) -> Result<bool> {
-        Ok(self.ssh_raw(command)?.status.success())
+    fn remote_test_with_options(&self, command: &str, ssh_options: &[&str]) -> Result<bool> {
+        Ok(self
+            .ssh_raw_with_options(command, ssh_options)?
+            .status
+            .success())
     }
 
     fn remote_download_text(&self, url: &str) -> Result<String> {
@@ -392,7 +414,11 @@ fi
     }
 
     fn ssh_output(&self, command: &str) -> Result<String> {
-        let output = self.ssh_raw(command)?;
+        self.ssh_output_with_options(command, &[])
+    }
+
+    fn ssh_output_with_options(&self, command: &str, ssh_options: &[&str]) -> Result<String> {
+        let output = self.ssh_raw_with_options(command, ssh_options)?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             bail!("ssh command failed: {}\n{}", command, stderr.trim());
@@ -401,11 +427,22 @@ fi
     }
 
     fn ssh_raw(&self, command: &str) -> Result<std::process::Output> {
-        Command::new("ssh")
+        self.ssh_raw_with_options(command, &[])
+    }
+
+    fn ssh_raw_with_options(
+        &self,
+        command: &str,
+        ssh_options: &[&str],
+    ) -> Result<std::process::Output> {
+        let mut process = Command::new("ssh");
+        process.args(ssh_options);
+        process
             .arg("-p")
             .arg(self.target.port.to_string())
             .arg(self.target.destination())
-            .arg(command)
+            .arg(command);
+        process
             .output()
             .with_context(|| format!("ssh {}", self.target.host))
     }
